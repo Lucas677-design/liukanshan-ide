@@ -97,6 +97,23 @@ const config = {
     treeDepth: 10,
     treeNodes: 200,
     events: 50
+  },
+
+  /* 多租户容量控制 */
+  tenants: {
+    memoryMax: Number(process.env.LIUKANSHAN_TENANT_CACHE || '200'),   // 内存里最多缓存多少个租户状态
+    maxTrees: Number(process.env.LIUKANSHAN_MAX_TREES || '24'),        // 每个租户最多几条学习路线
+    maxCodeChars: 20000
+  },
+
+  /* 每个租户的每日调用限额（0 表示不限） */
+  rateLimit: {
+    chat: Number(process.env.RATE_CHAT || '80'),
+    tree: Number(process.env.RATE_TREE || '15'),
+    search: Number(process.env.RATE_SEARCH || '40'),
+    hot: Number(process.env.RATE_HOT || '20'),
+    answer: Number(process.env.RATE_ANSWER || '20'),
+    review: Number(process.env.RATE_REVIEW || '60')
   }
 };
 

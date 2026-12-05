@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 const config = require('./config');
 const tree = require('./tree');
 
@@ -39,8 +40,8 @@ const DEFAULT_TREES = [{
   }
 }];
 
+let stateProxy = null;
 let state = null;
-let stateFile = '';
 let saveTimer = null;
 
 /* ---------------- 事件总线（给前端 SSE / 兼容轮询） ---------------- */
@@ -49,18 +50,20 @@ const listeners = new Set();
 const eventBuffer = [];
 
 function publish(type, data) {
-  const event = { type: type, data: data, at: Date.now() };
+  const event = { type: type, data: data, at: Date.now(), tenant: currentTenantId() };
   eventBuffer.push(event);
   while (eventBuffer.length > config.limits.events) eventBuffer.shift();
-  listeners.forEach((listener) => {
-    try { listener(event); } catch (err) { /* 单个订阅者出错不影响其它人 */ }
+  listeners.forEach((item) => {
+    if (item.tenant !== '*' && item.tenant !== event.tenant) return;   // 租户隔离
+    try { item.listener(event); } catch (err) { /* 单个订阅者出错不影响其它人 */ }
   });
   return event;
 }
 
 function subscribe(listener) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+  const item = { listener: listener, tenant: currentTenantId() };
+  listeners.add(item);
+  return () => listeners.delete(item);
 }
 
 function pollEvent() {
@@ -112,36 +115,120 @@ function normalizeState(raw) {
   return base;
 }
 
-function init(options) {
-  const opts = options || {};
-  const dir = opts.dataDir || config.dataDir;
-  try { fs.mkdirSync(dir, { recursive: true }); } catch (err) { /* 已存在 */ }
-  stateFile = path.join(dir, 'state.json');
+/* ---------------- 多租户存储 ---------------- */
 
+const storage = new AsyncLocalStorage();
+const tenants = new Map();
+let fallbackEntry = null;
+let dataDir = config.dataDir;
+
+/** 租户目录名只保留安全字符 */
+function safeTenant(id) {
+  return String(id || 'shared').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 72) || 'shared';
+}
+
+function tenantFilePath(id) {
+  return path.join(dataDir, 'users', safeTenant(id), 'state.json');
+}
+
+function writeTenant(entry) {
+  if (!entry || !entry.state) return;
+  entry.state.updatedAt = Date.now();
+  try {
+    fs.mkdirSync(path.dirname(entry.file), { recursive: true });
+    const tmp = entry.file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(entry.state, null, 1), 'utf8');
+    fs.renameSync(tmp, entry.file);
+  } catch (err) {
+    console.error('[state] 保存失败(' + entry.id + '):', err && err.message);
+  }
+}
+
+/** 取租户（不存在则从磁盘加载，再不存在就建默认状态） */
+function loadTenant(id) {
+  const key = safeTenant(id);
+  const hit = tenants.get(key);
+  if (hit) return hit;
+
+  const file = tenantFilePath(key);
   let raw = null;
   try {
-    raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
     if (err && err.code !== 'ENOENT') {
-      // 文件损坏：留个备份再从默认状态重建，避免整个服务起不来
-      try { fs.writeFileSync(stateFile + '.broken-' + Date.now(), JSON.stringify(err.message)); } catch (e) { /* 忽略 */ }
+      try { fs.writeFileSync(file + '.broken-' + Date.now(), JSON.stringify(err.message)); } catch (e) { /* 忽略 */ }
     }
   }
-  state = normalizeState(raw);
-  if (!raw) saveNow();
-  return state;
+  const entry = { id: key, file: file, state: normalizeState(raw), lastAccess: Date.now() };
+  tenants.set(key, entry);
+  if (!raw) writeTenant(entry);
+  evictTenants();
+  return entry;
+}
+
+/** 内存里最多缓存 config.tenants.memoryMax 个租户；超出按最久未访问淘汰（先落盘） */
+function evictTenants() {
+  const max = Math.max(8, Number(config.tenants && config.tenants.memoryMax) || 200);
+  if (tenants.size <= max) return;
+  const list = [];
+  tenants.forEach((entry, key) => {
+    if (entry === fallbackEntry) return;      // 体验号常驻
+    list.push({ key: key, entry: entry });
+  });
+  list.sort((a, b) => (a.entry.lastAccess || 0) - (b.entry.lastAccess || 0));
+  const drop = tenants.size - max;
+  for (let i = 0; i < drop && i < list.length; i += 1) {
+    writeTenant(list[i].entry);
+    tenants.delete(list[i].key);
+  }
+}
+
+function currentEntry() {
+  const bound = storage.getStore();
+  if (bound) {
+    bound.lastAccess = Date.now();
+    return bound;
+  }
+  if (!fallbackEntry) fallbackEntry = loadTenant('shared');
+  return fallbackEntry;
+}
+
+function currentTenantId() {
+  const entry = currentEntry();
+  return entry ? entry.id : 'shared';
+}
+
+/** 在当前请求上下文里绑定租户（对后续 await 同样生效） */
+function use(tenantId) {
+  const entry = loadTenant(tenantId);
+  storage.enterWith(entry);
+  return entry;
+}
+
+function init(options) {
+  const opts = options || {};
+  dataDir = opts.dataDir || config.dataDir;
+  try { fs.mkdirSync(path.join(dataDir, 'users'), { recursive: true }); } catch (err) { /* 已存在 */ }
+
+  /* 迁移：老的单文件状态 → users/shared/（即"体验号"分区） */
+  const legacy = path.join(dataDir, 'state.json');
+  const sharedFile = tenantFilePath('shared');
+  try {
+    if (fs.existsSync(legacy) && !fs.existsSync(sharedFile)) {
+      fs.mkdirSync(path.dirname(sharedFile), { recursive: true });
+      fs.renameSync(legacy, sharedFile);
+      console.log('[state] 已迁移旧状态 → users/shared/state.json（体验号）');
+    }
+  } catch (err) {
+    console.warn('[state] 迁移失败，继续使用新分区:', err && err.message);
+  }
+
+  fallbackEntry = loadTenant('shared');
+  return fallbackEntry.state;
 }
 
 function saveNow() {
-  if (!state || !stateFile) return;
-  state.updatedAt = Date.now();
-  try {
-    const tmp = stateFile + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 1), 'utf8');
-    fs.renameSync(tmp, stateFile);
-  } catch (err) {
-    console.error('[state] 保存失败:', err && err.message);
-  }
+  writeTenant(currentEntry());
 }
 
 function save() {
@@ -152,6 +239,24 @@ function save() {
   }, 50);
   if (saveTimer.unref) saveTimer.unref();
 }
+
+/** 所有 state.xxx 访问自动落到"当前请求的租户"，调用点无需改动 */
+stateProxy = new Proxy({}, {
+  get: function (_target, prop) {
+    if (prop === '__tenant') return currentTenantId();
+    const live = currentEntry().state;
+    const value = live[prop];
+    return typeof value === 'function' ? value.bind(live) : value;
+  },
+  set: function (_target, prop, value) {
+    currentEntry().state[prop] = value;
+    return true;
+  },
+  has: function (_target, prop) {
+    return prop in currentEntry().state;
+  }
+});
+state = stateProxy;
 
 function ensure() {
   if (!state) init();
@@ -191,6 +296,12 @@ function createTree(payload) {
     name: ((payload && payload.name) || data.name || '新路线').trim().slice(0, 40),
     data: data
   };
+  const maxTrees = Math.max(2, Number(config.tenants && config.tenants.maxTrees) || 24);
+  if (current.trees.length >= maxTrees) {
+    const error = new Error('这个空间最多保存 ' + maxTrees + ' 条学习路线，请先删掉一些');
+    error.code = 'TREE_LIMIT';
+    throw error;
+  }
   current.trees.push(item);
   current.activeTreeId = item.id;
   save();
@@ -302,6 +413,36 @@ function getCode() {
 
 /* ---------------- 额度 ---------------- */
 
+/** 当日用量计数：state.usage = { date, counts } */
+function ensureUsage() {
+  const st = ensure();
+  if (!tree.isPlainObject(st.usage)) st.usage = { date: '', counts: {} };
+  const day = new Date().toISOString().slice(0, 10);
+  if (st.usage.date !== day) {
+    st.usage = { date: day, counts: {} };
+  }
+  if (!tree.isPlainObject(st.usage.counts)) st.usage.counts = {};
+  return st.usage;
+}
+
+/** 检查并累加一次调用；返回 { allowed, used, limit, remaining } */
+function hitRate(kind, limit) {
+  const usage = ensureUsage();
+  const max = Number(limit) || 0;
+  const used = Number(usage.counts[kind] || 0);
+  if (max > 0 && used >= max) {
+    return { allowed: false, used: used, limit: max, remaining: 0 };
+  }
+  usage.counts[kind] = used + 1;
+  save();
+  return { allowed: true, used: used + 1, limit: max, remaining: max > 0 ? Math.max(0, max - used - 1) : -1 };
+}
+
+function usageSnapshot() {
+  const usage = ensureUsage();
+  return { date: usage.date, counts: Object.assign({}, usage.counts) };
+}
+
 function today() {
   return new Date().toISOString().slice(0, 10);
 }
@@ -327,6 +468,64 @@ function resetForTest() {
   stateFile = '';
   clearEvents();
   return state;
+}
+
+/**
+ * 登录认领：把 fromTenant 的进度并入 toTenant，然后清空来源分区。
+ * 合并规则：路线按 id 并集（目标已有同名同 id 的保留目标版本）；
+ *          代码取较新的；当日用量求和。
+ */
+function claim(fromTenantId, toTenantId) {
+  const fromId = safeTenant(fromTenantId);
+  const toId = safeTenant(toTenantId);
+  if (!fromId || !toId || fromId === toId) return { merged: false, reason: 'same-or-missing' };
+
+  const from = loadTenant(fromId);
+  const to = loadTenant(toId);
+  const summary = { merged: true, from: fromId, to: toId, treesAdded: 0, codeKept: false };
+
+  const known = new Set(to.state.trees.map((item) => item.id));
+  for (const item of from.state.trees) {
+    if (known.has(item.id)) continue;
+    if (to.state.trees.length >= Math.max(2, Number(config.tenants && config.tenants.maxTrees) || 24)) break;
+    to.state.trees.push(item);
+    known.add(item.id);
+    summary.treesAdded += 1;
+  }
+
+  if (!to.state.activeTreeId && from.state.activeTreeId) to.state.activeTreeId = from.state.activeTreeId;
+
+  const fromCodeAt = Number(from.state.code && from.state.code.updatedAt) || 0;
+  const toCodeAt = Number(to.state.code && to.state.code.updatedAt) || 0;
+  if (fromCodeAt > toCodeAt) {
+    to.state.code = from.state.code;
+    summary.codeKept = true;
+  }
+
+  const fromUsage = from.state.usage || { date: '', counts: {} };
+  const toUsage = ensureUsageFor(to);
+  if (fromUsage.date && fromUsage.date === toUsage.date) {
+    Object.keys(fromUsage.counts || {}).forEach((key) => {
+      toUsage.counts[key] = Number(toUsage.counts[key] || 0) + Number(fromUsage.counts[key] || 0);
+    });
+  }
+
+  writeTenant(to);
+  /* 清空来源分区，避免下次又以匿名身份看到旧数据 */
+  from.state.trees = [];
+  from.state.code = { text: '', file: '', updatedAt: 0 };
+  writeTenant(from);
+  return summary;
+}
+
+/** 给指定 entry 取当日 usage（内部用） */
+function ensureUsageFor(entry) {
+  const st = entry.state;
+  if (!tree.isPlainObject(st.usage)) st.usage = { date: '', counts: {} };
+  const day = new Date().toISOString().slice(0, 10);
+  if (st.usage.date !== day) st.usage = { date: day, counts: {} };
+  if (!tree.isPlainObject(st.usage.counts)) st.usage.counts = {};
+  return st.usage;
 }
 
 function snapshot() {
@@ -360,6 +559,16 @@ module.exports = {
   getCode,
   bumpQuota,
   quotaSnapshot,
+  use,
+  claim,
+  hitRate,
+  usageSnapshot,
+  currentTenantId,
+  listTenants: function () {
+    const out = [];
+    tenants.forEach((entry) => out.push({ id: entry.id, trees: entry.state.trees.length, activeTreeId: entry.state.activeTreeId }));
+    return out;
+  },
   resetForTest,
   snapshot
 };

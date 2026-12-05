@@ -35,7 +35,7 @@ function sseConnect(baseUrl, pathname, method) {
       port: url.port,
       path: url.pathname,
       method: method || 'GET',
-      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined
+      headers: method === 'POST' ? { 'Content-Type': 'application/json', 'X-LKS-Tenant': 'shared' } : { 'X-LKS-Tenant': 'shared', Accept: 'text/event-stream' }
     }, (res) => {
       const events = [];
       let buffer = '';
@@ -73,7 +73,7 @@ function ssePost(baseUrl, pathname, body) {
       port: url.port,
       path: url.pathname,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), Accept: 'text/event-stream' }
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), Accept: 'text/event-stream', 'X-LKS-Tenant': 'shared' }
     }, (res) => {
       const events = [];
       let buffer = '';
@@ -123,7 +123,7 @@ async function main() {
   const base = 'http://127.0.0.1:' + server.address().port;
 
   const api = async (method, p, body, extraHeaders) => {
-    const baseHeaders = body === undefined ? {} : { 'Content-Type': 'application/json' };
+    const baseHeaders = body === undefined ? { 'X-LKS-Tenant': 'shared' } : { 'Content-Type': 'application/json', 'X-LKS-Tenant': 'shared' };
     const res = await fetch(base + p, {
       method: method,
       headers: Object.assign(baseHeaders, extraHeaders || {}),
@@ -674,9 +674,69 @@ async function main() {
   }
   check('清单里的 GET 路由都真实存在（无 404）', missing.length === 0, missing.join(','));
 
+  /* ---------------- 插件匿名身份 ---------------- */
+  const headerTenant = await api('GET', '/api/tenant', undefined, { 'X-LKS-Anon': 'inst12345678', 'X-LKS-Tenant': 'auto' });
+  check('X-LKS-Anon 头能稳定识别匿名安装', headerTenant.json && headerTenant.json.tenant === 'anon:inst12345678', JSON.stringify(headerTenant.json));
+  const headerTenant2 = await api('GET', '/api/tenant', undefined, { 'X-LKS-Anon': 'inst12345678', 'X-LKS-Tenant': 'auto' });
+  check('同一个安装 ID 两次请求同租户', headerTenant2.json && headerTenant2.json.tenant === headerTenant.json.tenant);
+
+  /* ---------------- 限流 ---------------- */
+  const savedRate = Object.assign({}, config.rateLimit);
+  config.rateLimit.chat = 1;
+  const rateHeaders = { 'X-LKS-Anon': 'ratetest000001', 'X-LKS-Tenant': 'auto' };
+  const first = await api('POST', '/chat', { message: '第一次' }, rateHeaders);
+  const second = await api('POST', '/chat', { message: '第二次' }, rateHeaders);
+  check('第一次对话放行', first.status === 200, first.status);
+  check('超出上限返回 429', second.status === 429 && second.json && second.json.code === 'RATE_LIMIT', second.status + ' ' + (second.json && second.json.code));
+  check('429 有可读提示', !!(second.json && second.json.error && second.json.error.indexOf('用完了') !== -1), second.json && second.json.error);
+  const usageNow = await api('GET', '/api/tenant', undefined, rateHeaders);
+  check('/api/tenant 暴露用量', !!(usageNow.json && usageNow.json.usage && usageNow.json.usage.counts), JSON.stringify(usageNow.json && usageNow.json.usage));
+  config.rateLimit.chat = savedRate.chat;
+
+  /* ---------------- 路线数上限 ---------------- */
+  const savedMax = config.tenants.maxTrees;
+  config.tenants.maxTrees = 2;
+  const mk1 = await api('POST', '/trees', { name: '上限测试一' });
+  const mk2 = await api('POST', '/trees', { name: '上限测试二' });
+  const mk3 = await api('POST', '/trees', { name: '上限测试三' });
+  check('超过路线数上限返回 400', mk3.status === 400 && mk3.json && mk3.json.code === 'TREE_LIMIT', mk3.status + ' ' + (mk3.json && mk3.json.code));
+  config.tenants.maxTrees = savedMax;
+  await api('PATCH', '/trees/' + ((mk2.json && mk2.json.tree && mk2.json.tree.id) || 'x'), { name: 'x' });
+
+  /* ---------------- 登录认领 ---------------- */
+  const claimSource = 'anon:claimtest9999';
+  const claimTarget = 'user:claimuser8888';
+  state.use(claimSource);
+  state.createTree({ name: '匿名时学的路线' });
+  const anonTrees = state.listTrees().length;
+  const claimResult = state.claim(claimSource, claimTarget);
+  check('认领合并了树', claimResult.merged === true && claimResult.treesAdded >= 1, JSON.stringify(claimResult));
+  state.use(claimTarget);
+  const targetTrees = state.listTrees().length;
+  state.use('shared');
+  check('认领后账号分区有这些树', targetTrees >= anonTrees, targetTrees + ' vs ' + anonTrees);
+
+  /* ---------------- 多租户隔离 ---------------- */
+  const anonA = { Cookie: 'lks_anon=aaaaaaaaaaaa1111', 'X-LKS-Tenant': 'auto' };
+  const anonB = { Cookie: 'lks_anon=bbbbbbbbbbbb2222', 'X-LKS-Tenant': 'auto' };
+
+  const tA = await api('GET', '/api/tenant', undefined, anonA);
+  const tB = await api('GET', '/api/tenant', undefined, anonB);
+  const tS = await api('GET', '/api/tenant');
+  check('/api/tenant 能区分匿名租户', tA.json && tA.json.tenant !== tB.json.tenant, (tA.json && tA.json.tenant) + ' vs ' + (tB.json && tB.json.tenant));
+  check('显式请求走体验号租户', tS.json && tS.json.tenant === 'shared' && tS.json.shared === true, JSON.stringify(tS.json));
+
+  const created = await api('POST', '/trees', { name: 'A专属路线' }, anonA);
+  const newId = created.json && created.json.tree && created.json.tree.id;
+  const listA = await api('GET', '/trees', undefined, anonA);
+  const listB = await api('GET', '/trees', undefined, anonB);
+  check('A 租户能看到自己建的路线', !!newId && (listA.json.trees || []).some((one) => one.id === newId), (listA.json.trees || []).length);
+  check('B 租户看不到 A 的路线（不串）', !(listB.json.trees || []).some((one) => one.id === newId), (listB.json.trees || []).length);
+  check('体验号租户也看不到 A 的路线', !((await api('GET', '/trees')).json.trees || []).some((one) => one.id === newId));
+
   /* ---------------- 持久化 ---------------- */
   state.saveNow();
-  const saved = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'state.json'), 'utf8'));
+  const saved = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'users', 'shared', 'state.json'), 'utf8'));
   check('state.json 已落盘', Array.isArray(saved.trees) && saved.trees.length >= 1, saved.trees.length);
   check('落盘数据里没有 itemStyle 污染', JSON.stringify(saved).indexOf('itemStyle') === -1);
   check('落盘数据含掌握度字段', JSON.stringify(saved).indexOf('"mastery"') !== -1);

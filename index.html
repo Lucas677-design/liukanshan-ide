@@ -211,7 +211,29 @@
     .stat-bar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .12); overflow: hidden; margin-top: 6px; }
     .stat-bar i { display: block; height: 100%; background: linear-gradient(90deg, #00c6ff, #4caf50); width: 0; transition: width .4s; }
     /* ================= 我的（OAuth 用户页） ================= */
-    .web-user { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #dbe4ef; }
+    .tenant-chip {
+    margin-left: 10px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 198, 255, 0.45);
+    background: rgba(0, 198, 255, 0.10);
+    color: #9fe4ff;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .18s ease;
+}
+
+.tenant-chip:hover {
+    background: rgba(0, 198, 255, 0.20);
+}
+
+.tenant-chip.shared {
+    border-color: rgba(255, 170, 60, 0.6);
+    background: rgba(255, 170, 60, 0.14);
+    color: #ffd08a;
+}
+
+.web-user { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #dbe4ef; }
     .web-user .avatar-mini { width: 26px; height: 26px; border-radius: 50%; background: #2b3a52; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #9fb0c6; overflow: hidden; }
     .web-user .avatar-mini img { width: 100%; height: 100%; object-fit: cover; }
     .web-user button { border: 1px solid rgba(255, 255, 255, .18); background: transparent; color: #cfe0f5; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
@@ -248,6 +270,7 @@
             <p>桌宠 + VS Code 插件 + 学习路线：你在 IDE 里写的每一行，看山都在旁边看着、点评、记进你的能力地图。</p>
         </div>
         <div class="web-badges" id="web-badges"></div>
+        <button class="tenant-chip" id="tenant-chip" type="button">我的空间</button>
         <div class="web-user" id="web-user"></div>
     </div>
 </div>
@@ -427,6 +450,35 @@ function ensureLib(name, globalName) {
  * ========================================================================= */
 function apiUrl(path) { return (API_BASE_URL || '') + path; }
 
+/** 当前租户：'' = 自己的空间；'shared' = 体验号（公用演示数据） */
+function currentTenant() {
+    var fromQuery = '';
+    try { fromQuery = new URLSearchParams(location.search).get('tenant') || ''; } catch (err) { fromQuery = ''; }
+    if (fromQuery) {
+        try { localStorage.setItem('lks_tenant', fromQuery); } catch (err) { /* 忽略 */ }
+        return fromQuery;
+    }
+    try { return localStorage.getItem('lks_tenant') || ''; } catch (err) { return ''; }
+}
+
+/** 在"我的空间 / 体验号"之间切换（刷新页面生效） */
+function switchTenant(mode) {
+    try {
+        if (mode === 'shared') localStorage.setItem('lks_tenant', 'shared');
+        else localStorage.removeItem('lks_tenant');
+    } catch (err) { /* 忽略 */ }
+    location.reload();
+}
+
+function renderTenantChip() {
+    var chip = $('tenant-chip');
+    if (!chip) return;
+    var shared = currentTenant() === 'shared';
+    chip.textContent = shared ? '体验号（公用）' : '我的空间';
+    chip.className = 'tenant-chip' + (shared ? ' shared' : '');
+    chip.title = shared ? '当前使用的是公用演示数据，改动所有人可见 —— 点击切回我的空间' : '当前是你自己的学习数据 —— 点击进入体验号看示例';
+}
+
 async function apiFetch(path, options, timeoutMs) {
     var controller = new AbortController();
     var timer = setTimeout(function () { controller.abort(); }, timeoutMs || 20000);
@@ -435,6 +487,7 @@ async function apiFetch(path, options, timeoutMs) {
         config.signal = controller.signal;
         config.headers = Object.assign({}, config.headers || {});
         if (authSid) config.headers['X-LKS-Session'] = authSid;
+        if (currentTenant() === 'shared') config.headers['X-LKS-Tenant'] = 'shared';
         var response = await fetch(apiUrl(path), config);
         if (!response.ok) {
             var error = new Error('HTTP ' + response.status);
@@ -1972,6 +2025,18 @@ function bindEvents() {
     var answersBtn = $('chip-answers-btn');
     if (answersBtn) answersBtn.addEventListener('click', function () { if (store.selectedNodeId) loadAnswers(store.selectedNodeId); });
 
+    var tenantBtn = $('tenant-chip');
+    if (tenantBtn) {
+        renderTenantChip();
+        tenantBtn.addEventListener('click', function () {
+            var goingShared = currentTenant() !== 'shared';
+            if (goingShared) {
+                toast('进入体验号：公用演示数据，你的改动所有人可见', 'warn');
+            }
+            switchTenant(goingShared ? 'shared' : 'mine');
+        });
+    }
+
     var zidaBtn = $('chip-zida-btn');
     if (zidaBtn) {
         zidaBtn.addEventListener('click', function () {
@@ -2093,7 +2158,7 @@ window.__app = {
     generateNewTree: generateNewTree, onChartClick: onChartClick, findNodeById: findNodeById,
     renderStats: renderStats, parseSseFrame: parseSseFrame,
     refreshUser: refreshUser, renderMe: renderMe, showMe: showMe, startLogin: startLogin,
-    importFavorites: importFavorites, renderUserChip: renderUserChip, logout: logout, askZhihuDirect: askZhihuDirect
+    importFavorites: importFavorites, renderUserChip: renderUserChip, logout: logout, askZhihuDirect: askZhihuDirect, currentTenant: currentTenant, renderTenantChip: renderTenantChip
 };
 
 try { boot(); } catch (err) { console.error('[boot] 初始化失败', err); }

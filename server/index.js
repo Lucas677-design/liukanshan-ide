@@ -8,6 +8,7 @@
  */
 
 const http = require('http');
+const crypto = require('crypto');
 const config = require('./config');
 const state = require('./state');
 const tree = require('./tree');
@@ -26,6 +27,7 @@ const MAX = config.limits;
 const ROUTE_LIST = [
     'GET /',
     'GET /health',
+    'GET /api/tenant',
     'GET /routes',
     'GET /quota',
     'GET /trees',
@@ -54,6 +56,7 @@ const ROUTE_LIST = [
     'GET /api/oauth/status',
     'GET /oauth/start',
     'GET /oauth/callback',
+    'GET /auth/callback',
     'POST /api/login/device',
     'GET /api/login/device/:code',
     'GET /api/me',
@@ -72,6 +75,66 @@ function clampText(value, max) {
 }
 
 /** 从请求里推出对外的 origin（OAuth 回调地址要用它，部署在反代后面也成立） */
+/** 读 cookie */
+function readCookie(req, name) {
+  const raw = String((req.headers && req.headers.cookie) || '');
+  for (const part of raw.split(';')) {
+    const index = part.indexOf('=');
+    if (index === -1) continue;
+    if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim());
+  }
+  return '';
+}
+
+/**
+ * 解析本次请求的租户：
+ * shared（体验号，任何人可显式进入） / user:<id>（已登录） / anon:<uuid>（匿名访客）
+ */
+function resolveTenant(req, url) {
+  const explicit = String((req.headers['x-lks-tenant'] || url.searchParams.get('tenant') || '')).toLowerCase();
+  if (explicit === 'shared' || explicit === 'demo') return { id: 'shared', reason: 'explicit' };
+
+  let session = null;
+  try { session = oauth.sessionFromRequest(req); } catch (err) { session = null; }
+  if (session && session.profile && session.profile.id) {
+    return { id: 'user:' + session.profile.id, reason: 'session' };
+  }
+
+  /* 插件没有 cookie，用稳定的安装 ID 作为匿名身份 */
+  const anonHeader = String(req.headers['x-lks-anon'] || '').trim();
+  if (/^[a-z0-9-]{8,64}$/i.test(anonHeader)) return { id: 'anon:' + anonHeader, reason: 'anon-header' };
+
+  const cached = readCookie(req, 'lks_anon');
+  if (cached && /^[a-z0-9-]{8,64}$/i.test(cached)) return { id: 'anon:' + cached, reason: 'anon-cookie' };
+
+  return { id: 'anon:' + crypto.randomBytes(8).toString('hex'), reason: 'anon-new' };
+}
+
+/** 限流守卫：超限直接回 429 并返回 true */
+function rateLimited(res, req, kind) {
+  const limit = Number((config.rateLimit && config.rateLimit[kind]) || 0);
+  if (!limit) return false;
+  const gate = state.hitRate(kind, limit);
+  if (gate.allowed) return false;
+  const message = {
+    chat: '今天的 AI 对话次数用完了',
+    tree: '今天生成的学习路线太多了',
+    search: '今天的知乎搜索次数用完了',
+    hot: '今天刷新热榜的次数用完了',
+    answer: '今天的知乎直答次数用完了',
+    review: '今天的代码巡检次数用完了'
+  }[kind] || '调用太频繁了';
+  res.setHeader('X-RateLimit-Limit', String(limit));
+  res.setHeader('X-RateLimit-Remaining', '0');
+  util.sendJson(res, 429, {
+    error: message + '（每个空间每天 ' + limit + ' 次），明天再来，或切到「体验号」看示例',
+    code: 'RATE_LIMIT',
+    kind: kind,
+    limit: limit
+  });
+  return true;
+}
+
 function originOf(req) {
   const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || ('127.0.0.1:' + config.port)).split(',')[0].trim();
@@ -559,7 +622,29 @@ async function route(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const pathname = url.pathname;
 
+  /* 每个请求先确定租户，后续所有 state.xxx 都读写这个租户的分区 */
+  const tenant = resolveTenant(req, url);
+  state.use(tenant.id);
+  if (tenant.reason === 'anon-new' && req.method === 'GET') {
+    const uuid = tenant.id.slice('anon:'.length);
+    res.setHeader('Set-Cookie', 'lks_anon=' + uuid + '; Path=/; Max-Age=31536000; SameSite=Lax');
+  }
+
   try {
+    /* ---------------- 身份 ---------------- */
+    if (req.method === 'GET' && pathname === '/api/tenant') {
+      util.sendJson(res, 200, {
+        tenant: tenant.id,
+        reason: tenant.reason,
+        shared: tenant.id === 'shared',
+        loggedIn: tenant.reason === 'session',
+        trees: state.listTrees().length,
+        usage: state.usageSnapshot(),
+        limits: config.rateLimit
+      });
+      return;
+    }
+
     /* ---------------- 健康 / 额度 ---------------- */
     if (req.method === 'GET' && pathname === '/health') {
       const active = state.getActiveTree();
@@ -571,6 +656,7 @@ async function route(req, res) {
         oauth: { configured: oauth.isConfigured(), mock: oauth.isMock() },
         activeTree: active ? { id: active.id, name: active.name } : null,
         trees: state.listTrees().length,
+        tenant: { id: tenant.id, reason: tenant.reason },
         uptime: process.uptime()
       });
       return;
@@ -666,6 +752,7 @@ async function route(req, res) {
       }
 
       if (req.method === 'POST' && action === '/answers') {
+      if (rateLimited(res, req, 'search')) return;
         const body = await util.readJsonBody(req, 4096);
         const target = tree.findById(item.data, body.nodeId);
         if (!target) {
@@ -681,6 +768,7 @@ async function route(req, res) {
 
     /* ---------------- 对话 ---------------- */
     if (req.method === 'POST' && (pathname === '/chat' || pathname === '/chat/stream')) {
+      if (rateLimited(res, req, 'chat')) return;
       const body = await util.readJsonBody(req, MAX.bodyBytes);
       const wantsStream = pathname === '/chat/stream' || String(req.headers.accept || '').includes('text/event-stream');
 
@@ -696,6 +784,7 @@ async function route(req, res) {
 
     /* ---------------- 自动巡检（插件保存代码时调用） ---------------- */
     if (req.method === 'POST' && pathname === '/chat/auto') {
+      if (rateLimited(res, req, 'review')) return;
       const body = await util.readJsonBody(req, MAX.bodyBytes);
       util.sendJson(res, 200, await autoCheck(body));
       return;
@@ -703,6 +792,7 @@ async function route(req, res) {
 
     /* ---------------- 代码审查（IDE 波浪线） ---------------- */
     if (req.method === 'POST' && pathname === '/review') {
+      if (rateLimited(res, req, 'review')) return;
       const body = await util.readJsonBody(req, MAX.bodyBytes);
       util.sendJson(res, 200, await reviewCode(body));
       return;
@@ -744,6 +834,7 @@ async function route(req, res) {
 
     /* ---------------- 旧接口兼容 ---------------- */
     if (req.method === 'POST' && pathname === '/search') {
+      if (rateLimited(res, req, 'search')) return;
       const body = await util.readJsonBody(req, 4096);
       const meta = {};
       const results = await zhihu.search(clampText(body.query, 80), Number(body.count) || 3, body.sortBy, meta);
@@ -777,6 +868,7 @@ async function route(req, res) {
 
     /* ---------------- 生成路线 ---------------- */
     if (req.method === 'POST' && pathname === '/generate_tree') {
+      if (rateLimited(res, req, 'tree')) return;
       const body = await util.readJsonBody(req, 4096);
       util.sendJson(res, 200, await generateTree(body));
       return;
@@ -784,6 +876,7 @@ async function route(req, res) {
 
     /* ---------------- 知乎直答（可选，独立接口） ---------------- */
     if (req.method === 'POST' && pathname === '/zhihu/answer') {
+      if (rateLimited(res, req, 'answer')) return;
       const body = await util.readJsonBody(req, 4096);
       const sse = util.openSSE(req, res);
       try {
@@ -798,6 +891,7 @@ async function route(req, res) {
 
     /* ---------------- 知乎热榜 ---------------- */
     if (req.method === 'GET' && pathname === '/zhihu/hot') {
+      if (rateLimited(res, req, 'hot')) return;
       const limit = Number(url.searchParams.get('limit') || 10);
       try {
         const items = await zhihu.hotTopics(limit);
@@ -819,7 +913,17 @@ async function route(req, res) {
       const redirectUri = url.searchParams.get('redirect_uri') || (originOf(req) + '/oauth/callback');
       if (oauth.isMock()) {
         const session = oauth.mockLogin(device);
-        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': oauth.cookieHeader(session.sid) });
+        /* 登录认领：把匿名空间的进度并进账号 */
+        try {
+          const anonId = readCookie(req, 'lks_anon');
+          if (anonId) {
+            const summary = state.claim('anon:' + anonId, 'user:' + session.profile.id);
+            console.log('[tenant] 认领匿名进度:', JSON.stringify(summary));
+          }
+        } catch (claimErr) {
+          console.warn('[tenant] 认领失败:', claimErr && claimErr.message);
+        }
+        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
         res.end();
         return;
       }
@@ -829,7 +933,8 @@ async function route(req, res) {
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/oauth/callback') {
+    // 官方黑客松 Skill 约定用 /auth/callback；两个路径都接受，避免与平台登记值不一致
+    if (req.method === 'GET' && (pathname === '/oauth/callback' || pathname === '/auth/callback')) {
       // 官方文档：回调携带的是 authorization_code；同时兼容 code
       const code = url.searchParams.get('authorization_code') || url.searchParams.get('code') || '';
       const stateValue = url.searchParams.get('state') || '';
@@ -854,7 +959,17 @@ async function route(req, res) {
         const profile = await oauth.fetchProfile(accessToken);
         const session = oauth.createSession(profile, accessToken);
         if (entry.device) oauth.authorizeDevice(entry.device, session.sid);
-        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': oauth.cookieHeader(session.sid) });
+        /* 登录认领：把匿名空间的进度并进账号 */
+        try {
+          const anonId = readCookie(req, 'lks_anon');
+          if (anonId) {
+            const summary = state.claim('anon:' + anonId, 'user:' + session.profile.id);
+            console.log('[tenant] 认领匿名进度:', JSON.stringify(summary));
+          }
+        } catch (claimErr) {
+          console.warn('[tenant] 认领失败:', claimErr && claimErr.message);
+        }
+        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
         res.end();
       } catch (err) {
         console.error('[oauth] 回调失败:', err && err.message);
@@ -961,6 +1076,10 @@ async function route(req, res) {
 
     util.sendJson(res, 405, { error: '不支持的方法' });
   } catch (err) {
+    if (err && err.code === 'TREE_LIMIT') {
+      util.sendJson(res, 400, { error: clampText(err.message, 200), code: 'TREE_LIMIT' });
+      return;
+    }
     const status = err && err.status ? err.status : 500;
     if (status >= 500) console.error('[server] 未处理的错误:', err && err.stack);
     util.sendJson(res, status, { error: clampText(err && err.message, 300) });
