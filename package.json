@@ -1,0 +1,24 @@
+{
+  "name": "liukanshan_project",
+  "version": "2.0.0",
+  "description": "刘看山 · 嵌入式 IDE 陪练：桌面桌宠 + Web 体验版 + VS Code 插件，共用一个 Node 后端",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "server": "node server/index.js",
+    "test": "node _test/test_server.js"
+  },
+  "keywords": [
+    "embedded",
+    "ide",
+    "agent",
+    "zhihu",
+    "vscode"
+  ],
+  "author": "",
+  "license": "MIT",
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^45.4.1"
+  }
+}

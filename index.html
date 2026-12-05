@@ -1,0 +1,2102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>刘看山 · 嵌入式 IDE 陪练</title>
+<style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+        margin: 0; padding: 0; width: 100vw; height: 100vh;
+        background-color: transparent;
+        font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif;
+        color: #222; overflow: hidden; user-select: none;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    body.is-expanded { padding: 8px; justify-content: flex-start; }
+
+    /* ================= 桌宠 ================= */
+    .avatar-wrapper { position: relative; padding: 20px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+    .avatar { position: relative; width: 140px; height: 140px; transition: transform .2s ease; }
+    .avatar:hover { transform: scale(1.04); }
+    .avatar img { width: 100%; height: 100%; object-fit: contain; display: block; -webkit-user-drag: none; pointer-events: none; }
+    body.is-expanded .avatar-wrapper { padding: 0 0 6px; }
+    body.is-expanded .avatar { width: 84px; height: 84px; }
+
+    .pet-badge {
+        position: absolute; top: 4px; right: 4px; min-width: 16px; height: 16px;
+        border-radius: 8px; background: #ef4444; color: #fff; font-size: 11px;
+        line-height: 16px; text-align: center; padding: 0 4px; display: none;
+    }
+    .pet-badge.show { display: block; }
+
+    .pet-bubble {
+        position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%);
+        max-width: 300px; margin-bottom: 4px; padding: 6px 10px;
+        background: #fff; color: #333; border-radius: 10px; font-size: 12px; line-height: 1.45;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, .18); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s; pointer-events: none;
+    }
+    .pet-bubble.show { opacity: 1; }
+
+    /* ================= 主面板 ================= */
+    .main-panel {
+        display: none; background: rgba(255, 255, 255, .97); border-radius: 14px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, .22); width: 420px; max-width: 100%;
+        padding: 12px; text-align: center; position: relative; overflow: hidden; flex-direction: column;
+    }
+    body.is-expanded .main-panel { display: flex; flex: 1 1 auto; min-height: 0; }
+
+    .close-btn {
+        position: absolute; top: 6px; right: 10px; width: 24px; height: 24px; line-height: 22px;
+        text-align: center; font-size: 18px; color: #9aa0a6; border-radius: 50%; cursor: pointer; z-index: 3;
+    }
+    .close-btn:hover { color: #333; background: #f0f1f3; }
+
+    .panel-head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 0 28px 0 2px; margin-bottom: 6px; -webkit-app-region: drag;
+    }
+    .panel-head h2 { margin: 0; font-size: 15px; font-weight: 700; pointer-events: none; display: flex; align-items: center; gap: 6px; }
+    .conn-dot { width: 7px; height: 7px; border-radius: 50%; background: #c8ccd2; display: inline-block; flex: 0 0 auto; }
+    .conn-dot.ok { background: #22c55e; }
+    .conn-dot.bad { background: #ef4444; }
+    .text-link { -webkit-app-region: no-drag; font-size: 12px; color: #8a8f98; cursor: pointer; text-decoration: underline; white-space: nowrap; }
+    .text-link:hover { color: #0084ff; }
+
+    .badge {
+        font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #eef1f5;
+        color: #667; border: 1px solid #e2e6ec; white-space: nowrap;
+    }
+    .badge.demo { background: #fff7e6; color: #a9680a; border-color: #f3dcae; }
+    .badge.mock { background: #eef6ff; color: #1464b4; border-color: #cfe3f8; }
+    .badge.offline { background: #fdecec; color: #b3261e; border-color: #f6cfcc; }
+    .badge[hidden] { display: none; }
+
+    .tabs { display: flex; justify-content: center; gap: 8px; margin-bottom: 8px; -webkit-app-region: no-drag; }
+    .tab {
+        font-size: 12px; color: #fff; background: #c8ccd2; border: none; padding: 5px 12px;
+        border-radius: 6px; cursor: pointer; transition: background .15s; font-family: inherit;
+    }
+    .tab.active { background: #0084ff; }
+
+    #view-chat, #view-tree { display: none; flex: 1 1 auto; min-height: 0; width: 100%; }
+    #view-chat.view-active { display: flex; flex-direction: column; }
+    #view-tree.view-active { display: flex; flex-direction: row; border-top: 1px solid #eef0f2; padding-top: 8px; }
+
+    /* ================= 聊天 ================= */
+    .review-banner {
+        display: none; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 8px;
+        background: #fff8e6; border: 1px solid #f3e2b3; border-radius: 8px; font-size: 12px; color: #7a5a00; text-align: left;
+    }
+    .review-banner.show { display: flex; }
+    .review-banner span { flex: 1 1 auto; }
+    .review-banner button { border: none; background: #f0b429; color: #3a2a00; border-radius: 5px; padding: 3px 8px; font-size: 11px; cursor: pointer; font-family: inherit; }
+
+    .chat-history {
+        flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; font-size: 13px;
+        line-height: 1.55; text-align: left; padding-right: 6px; overflow-wrap: anywhere; user-select: text; cursor: auto;
+    }
+    .chat-history::-webkit-scrollbar { width: 6px; }
+    .chat-history::-webkit-scrollbar-thumb { background: #ccc; border-radius: 3px; }
+    .msg-user { color: #0084ff; margin: 6px 0; }
+    .msg-ai { color: #333; margin: 6px 0 10px; background: #f5f6f8; padding: 8px 10px; border-radius: 8px; }
+    .msg-ai.msg-error { background: #fff2f0; color: #b3261e; }
+    .msg-ai.msg-system { border-left: 3px solid #00c4d4; }
+    .thinking { color: #8a8f98; }
+    .caret { display: inline-block; width: 6px; height: 13px; background: #0084ff; vertical-align: -2px; animation: blink 1s steps(2) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+
+    .markdown-body { user-select: text; cursor: auto; }
+    .markdown-body > :first-child { margin-top: 0; }
+    .markdown-body > :last-child { margin-bottom: 0; }
+    .markdown-body p { margin: 6px 0; }
+    .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { font-size: 14px; margin: 10px 0 6px; line-height: 1.4; }
+    .markdown-body ul, .markdown-body ol { margin: 6px 0; padding-left: 20px; }
+    .markdown-body li { margin: 2px 0; }
+    .markdown-body blockquote { margin: 6px 0; padding-left: 8px; border-left: 3px solid #dcdfe3; color: #666; }
+    .markdown-body a { color: #0084ff; }
+    .markdown-body hr { border: none; border-top: 1px solid #e3e6ea; margin: 10px 0; }
+    .markdown-body code { background: #e8ebef; padding: 1px 4px; border-radius: 3px; font-family: Consolas, monospace; font-size: 12px; }
+    .markdown-body pre { position: relative; margin: 8px 0; padding: 24px 10px 10px; background: #2d2d2d; color: #f8f8f2; border-radius: 6px; overflow-x: auto; font-size: 12px; line-height: 1.5; }
+    .markdown-body pre code { background: transparent; padding: 0; color: inherit; font-size: 12px; white-space: pre; }
+    .markdown-body table { border-collapse: collapse; width: 100%; font-size: 12px; margin: 6px 0; display: block; overflow-x: auto; }
+    .markdown-body th, .markdown-body td { border: 1px solid #dcdfe3; padding: 4px 6px; text-align: left; }
+    .markdown-body th { background: #eef1f5; }
+
+    .copy-btn { position: absolute; top: 5px; right: 5px; background: #4a4a4a; color: #fff; border: none; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+    .copy-btn:hover { background: #0084ff; }
+    .copy-btn.copied { background: #4caf50; }
+
+    .image-preview { display: none; position: relative; width: max-content; margin: 6px 0 0; flex: 0 0 auto; }
+    .image-preview img { height: 50px; border-radius: 5px; border: 1px solid #dcdfe3; display: block; }
+    .image-preview button { position: absolute; top: -6px; right: -6px; width: 16px; height: 16px; padding: 0; line-height: 1; border-radius: 50%; background: #f44336; color: #fff; border: none; cursor: pointer; font-size: 11px; }
+
+    .chat-input-area { display: flex; gap: 6px; margin-top: 8px; flex: 0 0 auto; }
+    .chat-input-area input { flex: 1 1 auto; min-width: 0; padding: 8px 10px; border: 1px solid #d5d8dd; border-radius: 6px; font-size: 13px; font-family: inherit; outline: none; }
+    .chat-input-area input:focus { border-color: #0084ff; }
+    .chat-input-area button { flex: 0 0 auto; background: #0084ff; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-family: inherit; }
+    .chat-input-area button:disabled { background: #b9c3cf; cursor: default; }
+    .quick-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; justify-content: flex-start; }
+    .quick-chip { border: 1px solid #d5d8dd; background: #fff; color: #556; border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer; font-family: inherit; }
+    .quick-chip:hover { border-color: #0084ff; color: #0084ff; }
+
+    /* ================= 学习路线 ================= */
+    .tree-side { width: 104px; flex: 0 0 auto; display: flex; flex-direction: column; padding-right: 6px; border-right: 1px solid #eef0f2; }
+    .tree-side input { width: 100%; padding: 4px 6px; margin-bottom: 5px; font-size: 12px; font-family: inherit; border: 1px solid #d5d8dd; border-radius: 5px; outline: none; }
+    .tree-side input:focus { border-color: #0084ff; }
+    .new-tree-btn { width: 100%; background: #00d0e0; color: #00343a; border: none; padding: 5px; border-radius: 5px; font-size: 12px; font-family: inherit; font-weight: 700; cursor: pointer; margin-bottom: 8px; }
+    .new-tree-btn:disabled { background: #cfeff3; cursor: default; }
+    #tree-directory { flex: 1 1 auto; min-height: 0; overflow-y: auto; font-size: 12px; }
+    .dir-item { display: flex; align-items: center; gap: 4px; padding: 6px; margin-bottom: 4px; border-radius: 5px; background: #eef0f2; color: #333; cursor: pointer; }
+    .dir-item.active { background: #0084ff; color: #fff; }
+    .dir-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dir-del { flex: 0 0 auto; padding: 0 2px; font-weight: 700; color: #e5484d; }
+    .dir-item.active .dir-del { color: #ffd0d0; }
+    .dir-empty { color: #9aa0a6; padding: 6px; }
+
+    .tree-main { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; }
+    #main-tree { width: 100%; height: 100%; }
+    .chart-fallback { display: flex; align-items: center; justify-content: center; height: 100%; padding: 10px; font-size: 12px; color: #9aa0a6; text-align: center; }
+
+    .node-chip {
+        position: absolute; left: 4px; right: 4px; bottom: 4px; display: flex; flex-direction: column; gap: 5px;
+        padding: 6px 8px; background: rgba(20, 24, 28, .93); color: #fff; border-radius: 8px; font-size: 12px;
+    }
+    .node-chip[hidden] { display: none; }
+    .chip-head { display: flex; align-items: center; gap: 6px; }
+    .node-chip-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip-close { background: transparent; color: #c9ced6; border: none; cursor: pointer; font-size: 13px; }
+    .chip-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .chip-label { font-size: 10px; color: #9aa4ad; }
+    .mastery-btn { background: #2b333d; color: #cfd6de; border: 1px solid #3a434e; border-radius: 4px; padding: 2px 7px; font-size: 11px; cursor: pointer; font-family: inherit; }
+    .mastery-btn.on { background: #0084ff; color: #fff; border-color: #0084ff; }
+    .chip-action { background: transparent; color: #7fc4ff; border: none; font-size: 11px; cursor: pointer; padding: 2px 4px; font-family: inherit; }
+    .chip-answers { font-size: 11px; color: #cfd6de; max-height: 54px; overflow-y: auto; display: none; }
+    .chip-answers.show { display: block; }
+    .chip-answers a { color: #7fc4ff; text-decoration: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .toast-wrap { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; z-index: 999; pointer-events: none; width: max-content; max-width: 96vw; }
+    .toast { background: rgba(20, 24, 28, .93); color: #fff; font-size: 12px; line-height: 1.45; padding: 7px 12px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0, 0, 0, .2); animation: toast-in .18s ease-out; text-align: center; }
+    .toast.ok { background: rgba(22, 122, 74, .95); }
+    .toast.warn { background: rgba(178, 62, 24, .95); }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+    /* ================= Web 体验版 ================= */
+    body.web-mode {
+        background: radial-gradient(circle at 20% 10%, #1b2a44 0%, #0d1626 55%, #080d15 100%);
+        color: #e8edf4; padding: 18px; gap: 14px; justify-content: flex-start; overflow-y: auto;
+    }
+    body.web-mode.is-expanded { padding: 18px; }
+    .web-shell { display: none; }
+    body.web-mode .web-shell { display: block; width: 100%; max-width: 1080px; }
+    body.web-mode .avatar-wrapper { padding: 0; }
+    body.web-mode .avatar { width: 120px; height: 120px; }
+    body.web-mode .main-panel { display: flex; width: 100%; max-width: 640px; height: 620px; background: rgba(255, 255, 255, .98); }
+    body.web-mode .panel-head { padding-right: 8px; -webkit-app-region: no-drag; }
+    body.web-mode .close-btn { display: none; }
+
+    .web-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .web-title h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
+    .web-title p { margin: 4px 0 0; font-size: 12px; color: #9fb0c6; max-width: 560px; line-height: 1.5; }
+    .web-badges { display: flex; gap: 6px; flex-wrap: wrap; }
+    .web-body { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+    .web-pet { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 8px; position: relative; }
+    .web-side { flex: 1 1 300px; min-width: 260px; display: flex; flex-direction: column; gap: 10px; }
+    .stat-card { background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px; padding: 10px 12px; color: #dbe4ef; font-size: 12px; }
+    .stat-card h3 { margin: 0 0 8px; font-size: 12px; color: #8ea3bd; font-weight: 600; letter-spacing: .5px; }
+    .stat-row { display: flex; justify-content: space-between; padding: 3px 0; }
+    .stat-row b { color: #fff; font-weight: 600; }
+    .stat-bar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .12); overflow: hidden; margin-top: 6px; }
+    .stat-bar i { display: block; height: 100%; background: linear-gradient(90deg, #00c6ff, #4caf50); width: 0; transition: width .4s; }
+    /* ================= 我的（OAuth 用户页） ================= */
+    .web-user { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #dbe4ef; }
+    .web-user .avatar-mini { width: 26px; height: 26px; border-radius: 50%; background: #2b3a52; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #9fb0c6; overflow: hidden; }
+    .web-user .avatar-mini img { width: 100%; height: 100%; object-fit: cover; }
+    .web-user button { border: 1px solid rgba(255, 255, 255, .18); background: transparent; color: #cfe0f5; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
+    .web-user button:hover { border-color: #0084ff; color: #fff; }
+
+    #view-me { display: none; flex: 1 1 auto; min-height: 0; width: 100%; }
+    #view-me.view-active { display: flex; flex-direction: column; text-align: left; overflow-y: auto; }
+    .me-profile { display: flex; align-items: center; gap: 10px; padding: 8px 0 12px; border-bottom: 1px solid #eef0f2; }
+    .me-avatar { width: 44px; height: 44px; border-radius: 50%; background: #eef1f5; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #7a8797; overflow: hidden; flex: 0 0 auto; }
+    .me-avatar img { width: 100%; height: 100%; object-fit: cover; }
+    .me-meta h3 { margin: 0; font-size: 14px; }
+    .me-meta p { margin: 2px 0 0; font-size: 12px; color: #8a8f98; }
+    .me-section { padding: 10px 0; border-bottom: 1px solid #f1f3f5; }
+    .me-section h4 { margin: 0 0 6px; font-size: 12px; color: #667; display: flex; justify-content: space-between; align-items: center; }
+    .me-item { padding: 6px 0; font-size: 12px; }
+    .me-item a { color: #0084ff; text-decoration: none; }
+    .me-item span { display: block; color: #8a8f98; font-size: 11px; margin-top: 2px; }
+    .me-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0; }
+    .me-actions button { border: 1px solid #d5d8dd; background: #fff; color: #33475f; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
+    .me-actions button.primary { background: #0084ff; border-color: #0084ff; color: #fff; }
+    .me-actions button:disabled { opacity: .55; cursor: default; }
+    .me-hint { font-size: 12px; color: #8a8f98; line-height: 1.6; padding: 8px 0; }
+    .me-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #fff7e6; color: #a9680a; border: 1px solid #f3dcae; margin-left: 6px; }
+
+    @media (max-width: 900px) { body.web-mode .main-panel { max-width: 100%; height: 560px; } }
+</style>
+</head>
+<body id="app-body">
+
+<div class="web-shell">
+    <div class="web-head">
+        <div class="web-title">
+            <h1>刘看山 · 嵌入式 IDE 陪练</h1>
+            <p>桌宠 + VS Code 插件 + 学习路线：你在 IDE 里写的每一行，看山都在旁边看着、点评、记进你的能力地图。</p>
+        </div>
+        <div class="web-badges" id="web-badges"></div>
+        <div class="web-user" id="web-user"></div>
+    </div>
+</div>
+
+<div class="web-body web-shell" style="display:none"></div>
+
+<div class="avatar-wrapper" id="draggable-area">
+    <div class="pet-bubble" id="pet-bubble"></div>
+    <div class="avatar" id="avatar-btn" title="点我打开对话">
+        <img id="lk-img" src="idle.gif" alt="刘看山" draggable="false">
+        <span class="pet-badge" id="pet-badge"></span>
+    </div>
+</div>
+
+<div class="main-panel" id="main-panel">
+    <div class="close-btn" id="close-btn" title="收起">×</div>
+    <div class="panel-head">
+        <h2><span class="conn-dot" id="conn-dot" title="后端连接状态"></span>刘看山技术助手
+            <span class="badge demo" id="badge-demo" hidden>演示模式</span>
+            <span class="badge offline" id="badge-offline" hidden>离线</span>
+        </h2>
+        <span class="text-link" id="clear-chat">清空记录</span>
+    </div>
+    <div class="tabs">
+        <button class="tab active" id="tab-chat" type="button">💬 对话</button>
+        <button class="tab" id="tab-tree" type="button">🌳 学习路线</button>
+        <button class="tab" id="tab-me" type="button">👤 我的</button>
+    </div>
+
+    <div id="view-chat" class="view-active">
+        <div class="review-banner" id="review-banner">
+            <span id="review-text"></span>
+            <button id="review-ask" type="button">让看山安排</button>
+        </div>
+        <div class="chat-history" id="chat-history"></div>
+        <div class="image-preview" id="image-preview-container">
+            <img id="image-preview" alt="待发送的图片">
+            <button id="image-clear" type="button" title="移除图片">×</button>
+        </div>
+        <div class="chat-input-area">
+            <input id="chat-input" type="text" placeholder="向看山提问…" autocomplete="off" spellcheck="false">
+            <button id="send-btn" type="button">发送</button>
+        </div>
+        <div class="quick-row" id="quick-row"></div>
+    </div>
+
+    <div id="view-me"><div id="me-content"></div></div>
+
+    <div id="view-tree">
+        <div class="tree-side">
+            <input id="new-topic-input" type="text" placeholder="新路线(如FPGA)" autocomplete="off" spellcheck="false">
+            <button class="new-tree-btn" id="new-tree-btn" type="button">+ 新建路线</button>
+            <div id="tree-directory"></div>
+        </div>
+        <div class="tree-main">
+            <div id="main-tree"></div>
+            <div class="node-chip" id="node-chip" hidden>
+                <div class="chip-head">
+                    <span class="node-chip-name" id="node-chip-name"></span>
+                    <button class="chip-close" id="node-chip-close" type="button" title="取消选中">×</button>
+                </div>
+                <div class="chip-row">
+                    <span class="chip-label">掌握度</span>
+                    <button class="mastery-btn" data-mastery="0" type="button">未学</button>
+                    <button class="mastery-btn" data-mastery="1" type="button">了解</button>
+                    <button class="mastery-btn" data-mastery="2" type="button">会用</button>
+                    <button class="mastery-btn" data-mastery="3" type="button">能讲</button>
+                </div>
+                <div class="chip-row">
+                    <button class="chip-action" id="chip-answers-btn" type="button">查知乎资料</button>
+                    <button class="chip-action" id="chip-zida-btn" type="button">知乎直答</button>
+                    <button class="chip-action" id="chip-ask-btn" type="button">问看山</button>
+                </div>
+                <div class="chip-answers" id="chip-answers"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="toast-wrap" id="toast-wrap"></div>
+
+<script>
+'use strict';
+
+/* =========================================================================
+ * 0. 运行环境
+ * ========================================================================= */
+var ipcRenderer = null;
+try { ipcRenderer = require('electron').ipcRenderer; } catch (err) { ipcRenderer = null; }
+
+function sendIPC(channel, payload) {
+    try { if (ipcRenderer) ipcRenderer.send(channel, payload); } catch (err) { /* 浏览器里没有 IPC */ }
+}
+
+// Web 版按协议判断：浏览器（http/https）走 Web 布局；Electron 用 file:// 加载，走桌宠布局
+var IS_WEB = typeof location !== 'undefined' && /^https?:/.test(location.protocol);
+var API_BASE_URL = IS_WEB ? '' : 'http://127.0.0.1:8000';
+var WINDOW_SIZE = { collapsed: { width: 180, height: 180 }, expanded: { width: 440, height: 720 } };
+var LIMITS = {
+    messages: 200, messageTrim: 60, imageEdge: 1120, imageQuality: 0.82,
+    imageBytes: 5 * 1024 * 1024, historyEntries: 8, historyChars: 2000
+};
+var LS_KEYS = {
+    messages: 'liukanshan_chat_log_v2',
+    treeCache: 'liukanshan_tree_cache_v3',
+    activeTree: 'liukanshan_active_tree_id'
+};
+
+/* =========================================================================
+ * 1. 工具
+ * ========================================================================= */
+function $(id) { return document.getElementById(id); }
+function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+}
+function isPlainObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function readJSON(key, fallback) {
+    try { var raw = localStorage.getItem(key); if (!raw) return fallback; var parsed = JSON.parse(raw); return parsed == null ? fallback : parsed; }
+    catch (err) { return fallback; }
+}
+function writeJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+    catch (err) { console.warn('[store] 写入失败', key, err); return false; }
+}
+function nextFrame() { return new Promise(function (resolve) { requestAnimationFrame(function () { resolve(); }); }); }
+
+var toastWrap = null;
+function toast(message, type, duration) {
+    try {
+        if (!toastWrap) toastWrap = $('toast-wrap');
+        if (!toastWrap) return;
+        var el = document.createElement('div');
+        el.className = 'toast' + (type ? ' ' + type : '');
+        el.textContent = String(message == null ? '' : message);
+        toastWrap.appendChild(el);
+        while (toastWrap.children.length > 4) toastWrap.removeChild(toastWrap.firstChild);
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, duration || 2600);
+    } catch (err) { console.warn('[toast] 失败', err); }
+}
+
+var LIB_SOURCES = {
+    echarts: ['vendor/echarts.min.js', 'https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js'],
+    marked: ['vendor/marked.min.js', 'https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js'],
+    purify: ['vendor/purify.min.js', 'https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js']
+};
+var libCache = {};
+function loadScriptOnce(url) {
+    return new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        script.src = url; script.async = true;
+        script.onload = function () { resolve(); };
+        script.onerror = function () { if (script.parentNode) script.parentNode.removeChild(script); reject(new Error('加载失败: ' + url)); };
+        document.head.appendChild(script);
+    });
+}
+function ensureLib(name, globalName) {
+    if (window[globalName]) return Promise.resolve(true);
+    if (libCache[name] === 'failed') return Promise.resolve(false);
+    if (libCache[name]) return libCache[name];
+    var task = (async function () {
+        var sources = LIB_SOURCES[name] || [];
+        for (var i = 0; i < sources.length; i++) {
+            try { await loadScriptOnce(sources[i]); if (window[globalName]) return true; }
+            catch (err) { console.warn('[lib] 加载失败', name, sources[i], err && err.message); }
+        }
+        return false;
+    })();
+    libCache[name] = task;
+    return task.then(function (ok) { libCache[name] = ok ? true : 'failed'; return ok; },
+        function () { libCache[name] = 'failed'; return false; });
+}
+
+/* =========================================================================
+ * 2. 服务端 API（唯一数据源）
+ * ========================================================================= */
+function apiUrl(path) { return (API_BASE_URL || '') + path; }
+
+async function apiFetch(path, options, timeoutMs) {
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, timeoutMs || 20000);
+    try {
+        var config = options || {};
+        config.signal = controller.signal;
+        config.headers = Object.assign({}, config.headers || {});
+        if (authSid) config.headers['X-LKS-Session'] = authSid;
+        var response = await fetch(apiUrl(path), config);
+        if (!response.ok) {
+            var error = new Error('HTTP ' + response.status);
+            error.status = response.status;
+            throw error;
+        }
+        return response;
+    } finally { clearTimeout(timer); }
+}
+
+async function apiJson(path, options, timeoutMs) {
+    var response = await apiFetch(path, options, timeoutMs);
+    try { return await response.json(); } catch (err) { return {}; }
+}
+
+function apiPost(path, body, timeoutMs) {
+    return apiJson(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {})
+    }, timeoutMs);
+}
+
+var api = {
+    health: function () { return apiJson('/health', {}, 5000); },
+    trees: function () { return apiJson('/trees', {}, 8000); },
+    deleteTree: function (id) { return apiJson('/trees/' + encodeURIComponent(id), { method: 'DELETE' }); },
+    activateTree: function (id) { return apiPost('/trees/' + encodeURIComponent(id) + '/active', {}); },
+    progress: function (treeId, nodeId, payload) {
+        return apiPost('/trees/' + encodeURIComponent(treeId) + '/progress', Object.assign({ nodeId: nodeId }, payload || {}));
+    },
+    answers: function (treeId, nodeId) { return apiPost('/trees/' + encodeURIComponent(treeId) + '/answers', { nodeId: nodeId }, 20000); },
+    reviews: function () { return apiJson('/reviews', {}, 5000); },
+    quota: function () { return apiJson('/quota', {}, 5000); },
+    generateTree: function (topic) { return apiPost('/generate_tree', { topic: topic }, 120000); },
+    oauthStatus: function () { return apiJson('/api/oauth/status', {}, 5000); }
+};
+
+/* =========================================================================
+ * 3. 运行时状态
+ * ========================================================================= */
+var store = {
+    trees: [], active: null, activeTreeId: '', messages: [], selectedNodeId: '',
+    demo: false, zhihuMock: false, offline: false, reviews: [], quota: null, user: null, userMock: false
+};
+var messages = store.messages;
+
+var authSid = '';
+var pendingImage = '';
+var isSending = false;
+var currentTab = 'chat';
+var isExpanded = false;
+var treeChart = null;
+var chartResizeObserver = null;
+var petGifTimer = null;
+var idleTimer = null;
+var bubbleTimer = null;
+var eventSource = null;
+var pollTimer = null;
+var pollFailures = 0;
+var petState = 'idle';
+
+function activeTree() { return store.active; }
+
+/* =========================================================================
+ * 4. 消息渲染
+ * ========================================================================= */
+function loadMessages() {
+    var raw = readJSON(LS_KEYS.messages, null);
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(function (msg) {
+        return isPlainObject(msg) && (msg.role === 'user' || msg.role === 'ai') && typeof msg.text === 'string';
+    }).map(function (msg) {
+        return { role: msg.role, kind: msg.kind || 'chat', text: msg.text, url: typeof msg.url === 'string' ? msg.url : '', ts: Number(msg.ts) || 0 };
+    }).slice(-LIMITS.messages);
+}
+
+function saveMessages() {
+    if (writeJSON(LS_KEYS.messages, store.messages)) return;
+    store.messages = store.messages.slice(-LIMITS.messageTrim);
+    writeJSON(LS_KEYS.messages, store.messages);
+}
+
+function renderMarkdown(text) {
+    var source = String(text == null ? '' : text);
+    if (window.marked && typeof window.marked.parse === 'function' && window.DOMPurify) {
+        try {
+            var html = window.marked.parse(source, { gfm: true, breaks: true });
+            return window.DOMPurify.sanitize(html, {
+                FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'object', 'embed', 'script', 'img'],
+                FORBID_ATTR: ['style', 'srcset', 'formaction', 'onerror', 'onload']
+            });
+        } catch (err) { console.warn('[markdown] 解析失败', err); }
+    }
+    return escapeHtml(source).replace(/\n/g, '<br>');
+}
+
+function decorateRichText(container) {
+    var pres = container.querySelectorAll('pre');
+    for (var i = 0; i < pres.length; i++) {
+        (function (pre) {
+            if (pre.querySelector('.copy-btn')) return;
+            var btn = document.createElement('button');
+            btn.type = 'button'; btn.className = 'copy-btn'; btn.textContent = '复制';
+            btn.addEventListener('click', function () { copyCodeBlock(pre, btn); });
+            pre.appendChild(btn);
+        })(pres[i]);
+    }
+    var links = container.querySelectorAll('a[href]');
+    for (var j = 0; j < links.length; j++) {
+        links[j].setAttribute('target', '_blank');
+        links[j].setAttribute('rel', 'noreferrer noopener');
+    }
+}
+
+async function copyCodeBlock(pre, btn) {
+    var codeEl = pre.querySelector('code');
+    var text = (codeEl || pre).innerText;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+        else {
+            var area = document.createElement('textarea');
+            area.value = text; area.style.position = 'fixed'; area.style.opacity = '0';
+            document.body.appendChild(area); area.select(); document.execCommand('copy'); document.body.removeChild(area);
+        }
+        btn.textContent = '已复制'; btn.classList.add('copied');
+        setTimeout(function () { btn.textContent = '复制'; btn.classList.remove('copied'); }, 1600);
+    } catch (err) { toast('复制失败，请手动选择复制', 'warn'); }
+}
+
+function buildMessageElement(msg) {
+    var wrap = document.createElement('div');
+    wrap.className = msg.role === 'user' ? 'msg-user' : 'msg-ai';
+    if (msg.kind === 'error') wrap.classList.add('msg-error');
+    if (msg.kind === 'system') wrap.classList.add('msg-system');
+
+    var head = document.createElement('strong');
+    head.textContent = msg.role === 'user' ? '你：' : '看山：';
+    wrap.appendChild(head);
+
+    if (msg.kind === 'link') {
+        wrap.appendChild(document.createTextNode(' '));
+        var link = document.createElement('a');
+        link.href = /^https?:\/\//i.test(msg.url) ? msg.url : '#';
+        link.textContent = msg.text || msg.url || '链接';
+        link.setAttribute('target', '_blank'); link.setAttribute('rel', 'noreferrer noopener');
+        wrap.appendChild(link);
+        return wrap;
+    }
+
+    var useMarkdown = msg.role === 'ai' && msg.kind !== 'error' && msg.kind !== 'plain';
+    if (useMarkdown) {
+        var body = document.createElement('div');
+        body.className = 'markdown-body';
+        body.innerHTML = renderMarkdown(msg.text);
+        decorateRichText(body);
+        wrap.appendChild(document.createElement('br'));
+        wrap.appendChild(body);
+    } else {
+        wrap.appendChild(document.createTextNode(msg.text));
+    }
+    return wrap;
+}
+
+function pushMessage(msg, options) {
+    var record = { role: msg.role, kind: msg.kind || 'chat', text: String(msg.text == null ? '' : msg.text), url: msg.url || '', ts: Date.now() };
+    store.messages.push(record);
+    if (store.messages.length > LIMITS.messages) store.messages = store.messages.slice(-LIMITS.messages);
+    messages = store.messages;
+
+    var box = $('chat-history');
+    if (box) box.appendChild(buildMessageElement(record));
+    if (!options || options.scroll !== false) scrollChatToBottom();
+    saveMessages();
+    return record;
+}
+
+function renderAllMessages() {
+    var box = $('chat-history');
+    if (!box) return;
+    box.textContent = '';
+    for (var i = 0; i < store.messages.length; i++) box.appendChild(buildMessageElement(store.messages[i]));
+    scrollChatToBottom();
+}
+
+function scrollChatToBottom() {
+    var box = $('chat-history');
+    if (box) box.scrollTop = box.scrollHeight;
+}
+
+/* =========================================================================
+ * 5. 桌宠状态机 + 气泡
+ * ========================================================================= */
+var PET_GIF = {
+    idle: 'idle.gif', thinking: 'work.gif', happy: 'success.gif', sad: 'fail.gif',
+    standby: 'standby.gif', sleepy: 'sleepy.gif'
+};
+
+function setPet(state, options) {
+    var opts = options || {};
+    petState = PET_GIF[state] ? state : 'idle';
+    var img = $('lk-img');
+    if (img && img.getAttribute('src') !== PET_GIF[petState]) img.src = PET_GIF[petState];
+
+    if (opts.bubble) showBubble(opts.bubble, opts.bubbleMs || 4000);
+    if (opts.restoreAfter && petState !== 'idle') {
+        if (petGifTimer) clearTimeout(petGifTimer);
+        petGifTimer = setTimeout(function () { setPet('idle'); }, opts.restoreAfter);
+    } else if (petGifTimer) {
+        clearTimeout(petGifTimer); petGifTimer = null;
+    }
+
+    if (petState === 'idle') scheduleIdle();
+    else if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+}
+
+function scheduleIdle() {
+    if (idleTimer) clearTimeout(idleTimer);
+    var wait = isExpanded || IS_WEB ? 120000 : 45000;
+    idleTimer = setTimeout(function () {
+        if (isSending) return;
+        setPet('standby');
+        idleTimer = setTimeout(function () { if (!isSending) setPet('sleepy'); }, 90000);
+    }, wait);
+}
+
+function showBubble(text, duration) {
+    var bubble = $('pet-bubble');
+    if (!bubble) return;
+    if (!isExpanded && !IS_WEB) { setBadge('!'); return; }
+    bubble.textContent = String(text || '').slice(0, 60);
+    bubble.classList.add('show');
+    if (bubbleTimer) clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(function () { bubble.classList.remove('show'); }, duration || 4000);
+}
+
+function setBadge(text) {
+    var badge = $('pet-badge');
+    if (!badge) return;
+    badge.textContent = String(text || '');
+    badge.classList.toggle('show', !!text);
+}
+
+/* =========================================================================
+ * 6. 聊天（SSE 流式 + 打字机）
+ * ========================================================================= */
+function setSending(flag) {
+    isSending = !!flag;
+    var btn = $('send-btn');
+    if (btn) { btn.disabled = isSending; btn.textContent = isSending ? '…' : '发送'; }
+    if (isSending) setPet('thinking'); else setPet('idle');
+}
+
+function buildHistory() {
+    var usable = store.messages.filter(function (msg) {
+        return (msg.role === 'user' || msg.role === 'ai') && (msg.kind === 'chat' || msg.kind === 'system') && msg.text;
+    });
+    return usable.slice(0, -1).slice(-LIMITS.historyEntries).map(function (msg) {
+        return { role: msg.role === 'user' ? 'user' : 'assistant', content: msg.text.slice(0, LIMITS.historyChars) };
+    });
+}
+
+function createTypewriter(target, onTick) {
+    var queue = '';
+    var running = false;
+    var stopped = false;
+    function tick() {
+        if (stopped) return;
+        if (!queue) { running = false; return; }
+        var take = Math.max(1, Math.min(3, Math.ceil(queue.length / 12)));
+        target.textContent += queue.slice(0, take);
+        queue = queue.slice(take);
+        if (onTick) onTick();
+        running = true;
+        setTimeout(tick, 16);
+    }
+    return {
+        push: function (text) { queue += String(text || ''); if (!running) tick(); },
+        finish: function (finalText) { stopped = true; queue = ''; if (typeof finalText === 'string') target.textContent = finalText; }
+    };
+}
+
+function appendPendingBubble() {
+    var box = $('chat-history');
+    if (!box) return null;
+    var wrap = document.createElement('div');
+    wrap.className = 'msg-ai';
+    var head = document.createElement('strong');
+    head.textContent = '看山：';
+    var span = document.createElement('span');
+    span.className = 'markdown-body';
+    var caret = document.createElement('span');
+    caret.className = 'caret';
+    wrap.appendChild(head);
+    wrap.appendChild(document.createElement('br'));
+    wrap.appendChild(span);
+    wrap.appendChild(caret);
+    box.appendChild(wrap);
+    scrollChatToBottom();
+    return { wrap: wrap, target: span, caret: caret };
+}
+
+function parseSseFrame(block) {
+    var event = 'message';
+    var data = '';
+    block.split('\n').forEach(function (line) {
+        if (line.indexOf('event:') === 0) event = line.slice(6).trim();
+        else if (line.indexOf('data:') === 0) data += line.slice(5).trim();
+    });
+    var parsed = null;
+    try { parsed = data ? JSON.parse(data) : null; } catch (err) { parsed = data; }
+    return { event: event, data: parsed };
+}
+
+function applyMeta(meta) {
+    if (meta.demo) { store.demo = true; syncBadges(); }
+    if (meta.zhihuMock) { store.zhihuMock = true; syncBadges(); }
+}
+
+async function sendChat() {
+    var input = $('chat-input');
+    if (!input) return;
+    var text = String(input.value || '').trim();
+    if (!text) return;
+    if (isSending) { toast('看山还在思考中，稍等一下～'); return; }
+
+    var image = pendingImage;
+    if (image && image.length > LIMITS.imageBytes) { toast('图片太大了，已忽略', 'warn'); image = ''; }
+    input.value = '';
+    clearImage();
+    pushMessage({ role: 'user', text: text });
+
+    var pending = appendPendingBubble();
+    var writer = pending ? createTypewriter(pending.target, function () {
+        var box = $('chat-history'); if (box) box.scrollTop = box.scrollHeight;
+    }) : null;
+    setSending(true);
+
+    var tree = activeTree();
+    var selected = tree && store.selectedNodeId ? findNodeById(tree.data, store.selectedNodeId) : null;
+    var body = {
+        message: text,
+        image: image || '',
+        treeId: tree ? tree.id : '',
+        active_tree: tree ? tree.name : '',
+        selected_node: selected ? selected.name : '',
+        selected_tree_node_id: selected ? selected.id : '',
+        history: buildHistory()
+    };
+
+    try {
+        var response = await fetch(apiUrl('/chat/stream'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+            body: JSON.stringify(body)
+        });
+        if (!response.ok || !response.body) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+
+        var reader = response.body.getReader();
+        var decoder = new TextDecoder('utf-8');
+        var buffer = '';
+        var done = null;
+        var streamError = null;
+
+        for (;;) {
+            var chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            var index = buffer.indexOf('\n\n');
+            while (index !== -1) {
+                var frame = parseSseFrame(buffer.slice(0, index));
+                buffer = buffer.slice(index + 2);
+                index = buffer.indexOf('\n\n');
+                if (frame.event === 'delta' && frame.data && writer) writer.push(frame.data.t || '');
+                else if (frame.event === 'meta' && frame.data) applyMeta(frame.data);
+                else if (frame.event === 'done') done = frame.data;
+                else if (frame.event === 'error') streamError = (frame.data && frame.data.message) || '模型调用失败';
+            }
+        }
+
+        if (pending) { pending.wrap.remove(); pending = null; }
+        if (streamError) throw new Error(streamError);
+        if (!done) throw new Error('流式响应不完整');
+
+        pushMessage({ role: 'ai', kind: 'chat', text: done.reply || '（看山没有回复内容）' });
+        if (Array.isArray(done.changes) && done.changes.length) toast(done.changes.join('；'), 'ok', 4200);
+        if (done.tree) applyTreePayload(done.tree, done.treeId);
+        setPet('happy', { bubble: '说得还行吗？', bubbleMs: 2600, restoreAfter: 2000 });
+    } catch (err) {
+        if (pending) { pending.wrap.remove(); pending = null; }
+        console.error('[chat] 请求失败', err);
+        var hint;
+        if (err && err.name === 'AbortError') hint = '看山想太久了，请求已超时，请重试一次。';
+        else if (err && err.status === 500) hint = '后端出错了（500），看一下终端日志。';
+        else if (err && err.status) hint = '后端返回异常（' + err.status + '），请稍后再试。';
+        else hint = '连接失败，请确认后端已启动（npm run server）。';
+        pushMessage({ role: 'ai', kind: 'error', text: hint });
+        setPet('sad', { bubble: '我这边断了…', bubbleMs: 2600, restoreAfter: 2200 });
+    } finally {
+        setSending(false);
+    }
+}
+
+function clearChatHistory() {
+    var confirmed = false;
+    try { confirmed = window.confirm('确定要清空所有聊天记录吗？'); } catch (err) { confirmed = true; }
+    if (!confirmed) return;
+    store.messages = [];
+    messages = store.messages;
+    try { localStorage.removeItem(LS_KEYS.messages); } catch (err) { /* 忽略 */ }
+    var box = $('chat-history');
+    if (box) box.textContent = '';
+    pushMessage({ role: 'ai', text: '聊天记录已清空。有什么我可以帮你的吗？' });
+}
+
+/* =========================================================================
+ * 7. 图片
+ * ========================================================================= */
+function readFileAsDataURL(file) {
+    return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || '')); };
+        reader.onerror = function () { reject(reader.error || new Error('读取失败')); };
+        reader.readAsDataURL(file);
+    });
+}
+
+async function compressImage(file) {
+    try {
+        if (!file || (file.type && !/^image\//i.test(file.type))) throw new Error('不是图片');
+        if (typeof createImageBitmap !== 'function') return await readFileAsDataURL(file);
+        var bitmap = await createImageBitmap(file);
+        var width = bitmap.width || 1;
+        var height = bitmap.height || 1;
+        var scale = Math.min(1, LIMITS.imageEdge / Math.max(width, height));
+        var targetW = Math.max(1, Math.round(width * scale));
+        var targetH = Math.max(1, Math.round(height * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = targetW; canvas.height = targetH;
+        var ctx = canvas.getContext('2d');
+        if (!ctx) { if (bitmap.close) bitmap.close(); return await readFileAsDataURL(file); }
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+        if (bitmap.close) bitmap.close();
+        var dataUrl = canvas.toDataURL('image/jpeg', LIMITS.imageQuality);
+        return dataUrl && dataUrl.length > 32 ? dataUrl : await readFileAsDataURL(file);
+    } catch (err) {
+        console.warn('[image] 压缩失败，使用原图', err);
+        return await readFileAsDataURL(file);
+    }
+}
+
+function setPendingImage(dataUrl) {
+    pendingImage = dataUrl || '';
+    var img = $('image-preview');
+    var box = $('image-preview-container');
+    if (img && pendingImage) img.src = pendingImage;
+    if (box) box.style.display = pendingImage ? 'block' : 'none';
+}
+
+function clearImage() {
+    pendingImage = '';
+    var img = $('image-preview');
+    var box = $('image-preview-container');
+    if (img) img.removeAttribute('src');
+    if (box) box.style.display = 'none';
+}
+
+async function handlePaste(event) {
+    try {
+        var clip = event.clipboardData;
+        if (!clip) return;
+        var target = event.target;
+        if (target && target.closest && target.closest('.tree-side')) return;
+        var items = clip.items ? Array.prototype.slice.call(clip.items) : [];
+        var file = null;
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].kind === 'file' && /^image\//i.test(items[i].type || '')) { file = items[i].getAsFile(); if (file) break; }
+        }
+        if (!file) return;
+        if (!isExpanded) togglePanel(true);
+        setPendingImage(await compressImage(file));
+        toast('图片已就绪，发送时会一起带上', 'ok', 1800);
+    } catch (err) {
+        console.error('[paste] 失败', err);
+        toast('图片读取失败，请重试', 'warn');
+    }
+}
+
+/* =========================================================================
+ * 8. 学习树（服务端为准 + 本地镜像兜底）
+ * ========================================================================= */
+function walkNodes(root, visit) {
+    if (!root) return;
+    visit(root);
+    var kids = root.children || [];
+    for (var i = 0; i < kids.length; i++) walkNodes(kids[i], visit);
+}
+
+function findNodeById(root, id) {
+    var found = null;
+    walkNodes(root, function (node) { if (!found && node.id === id) found = node; });
+    return found;
+}
+
+function cacheTrees() {
+    writeJSON(LS_KEYS.treeCache, { trees: store.trees, active: store.active, activeTreeId: store.activeTreeId, at: Date.now() });
+    try { if (store.activeTreeId) localStorage.setItem(LS_KEYS.activeTree, store.activeTreeId); } catch (err) { /* 忽略 */ }
+}
+
+function hydrateFromCache() {
+    var cache = readJSON(LS_KEYS.treeCache, null);
+    if (!cache || !isPlainObject(cache)) return false;
+    store.trees = Array.isArray(cache.trees) ? cache.trees : [];
+    store.active = cache.active || null;
+    store.activeTreeId = cache.activeTreeId || (store.active ? store.active.id : '');
+    return !!store.active;
+}
+
+async function loadTrees() {
+    try {
+        var data = await api.trees();
+        store.trees = Array.isArray(data.trees) ? data.trees : [];
+        store.active = data.active || null;
+        store.activeTreeId = data.activeTreeId || (store.active ? store.active.id : '');
+        store.offline = false;
+        cacheTrees();
+        syncBadges();
+        renderDirectory();
+        renderStats();
+        return true;
+    } catch (err) {
+        console.warn('[tree] 读取失败，使用本地镜像', err && err.message);
+        store.offline = true;
+        hydrateFromCache();
+        syncBadges();
+        renderDirectory();
+        renderStats();
+        return false;
+    }
+}
+
+function statsOf(root) {
+    var stats = { total: 0, completed: 0, learning: 0, locked: 0, progress: 0 };
+    walkNodes(root, function (node) {
+        stats.total += 1;
+        var key = node.status === 'completed' ? 'completed' : (node.status === 'learning' ? 'learning' : 'locked');
+        stats[key] += 1;
+    });
+    stats.progress = stats.total ? Math.round((stats.completed / stats.total) * 100) : 0;
+    return stats;
+}
+
+function applyTreePayload(data, treeId) {
+    if (!data) return;
+    var id = treeId || store.activeTreeId;
+    var existing = null;
+    for (var i = 0; i < store.trees.length; i++) if (store.trees[i].id === id) existing = store.trees[i];
+    var name = existing ? existing.name : (data.name || '');
+    store.active = { id: id, name: name, data: data, stats: statsOf(data) };
+    if (existing) existing.data = data;
+    else store.trees.push({ id: id, name: name, data: data });
+    store.activeTreeId = id;
+    cacheTrees();
+    renderDirectory();
+    renderStats();
+    if (currentTab === 'tree') drawEcharts(data);
+    updateNodeChip();
+}
+
+function renderDirectory() {
+    var dir = $('tree-directory');
+    if (!dir) return;
+    dir.textContent = '';
+    if (!store.trees.length) {
+        var empty = document.createElement('div');
+        empty.className = 'dir-empty';
+        empty.textContent = '还没有路线';
+        dir.appendChild(empty);
+        return;
+    }
+    store.trees.forEach(function (item) {
+        var row = document.createElement('div');
+        row.className = 'dir-item' + (item.id === store.activeTreeId ? ' active' : '');
+        row.dataset.treeId = item.id;
+        var name = document.createElement('span');
+        name.className = 'dir-name'; name.textContent = item.name; name.title = item.name;
+        var del = document.createElement('span');
+        del.className = 'dir-del'; del.textContent = '×'; del.title = '删除这条路线';
+        del.addEventListener('click', function (event) { event.stopPropagation(); deleteTree(item.id); });
+        row.appendChild(name); row.appendChild(del);
+        row.addEventListener('click', function () { selectTree(item.id); });
+        dir.appendChild(row);
+    });
+}
+
+async function selectTree(id) {
+    if (!id) return;
+    if (id === store.activeTreeId) { if (currentTab !== 'tree') switchTab('tree'); return; }
+    try {
+        await api.activateTree(id);
+        await loadTrees();
+        store.selectedNodeId = '';
+        updateNodeChip();
+        if (store.active) drawEcharts(store.active.data);
+    } catch (err) {
+        toast('切换路线失败：' + (err && err.message), 'warn');
+    }
+}
+
+async function deleteTree(id) {
+    var target = null;
+    for (var i = 0; i < store.trees.length; i++) if (store.trees[i].id === id) target = store.trees[i];
+    if (!target) return;
+    var confirmed = false;
+    try { confirmed = window.confirm('确定删除「' + target.name + '」这条学习路线吗？'); } catch (err) { confirmed = true; }
+    if (!confirmed) return;
+    try {
+        var result = await api.deleteTree(id);
+        store.trees = Array.isArray(result.trees) ? result.trees : store.trees.filter(function (item) { return item.id !== id; });
+        store.activeTreeId = result.activeTreeId || (store.trees[0] ? store.trees[0].id : '');
+        await loadTrees();
+        store.selectedNodeId = '';
+        updateNodeChip();
+        if (store.active) drawEcharts(store.active.data);
+        else clearChart();
+        toast('已删除「' + target.name + '」', 'ok');
+    } catch (err) {
+        toast('删除失败：' + (err && err.message), 'warn');
+    }
+}
+
+async function generateNewTree() {
+    var input = $('new-topic-input');
+    if (!input) return;
+    var topic = String(input.value || '').trim();
+    if (!topic) { toast('先输入想学的方向，比如 FPGA', 'warn'); input.focus(); return; }
+    if (topic.length > 40) { toast('路线名太长了，精简一下', 'warn'); return; }
+
+    var btn = $('new-tree-btn');
+    if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
+    setPet('thinking');
+    try {
+        var data = await api.generateTree(topic);
+        if (!data || !data.tree) {
+            toast((data && data.message) || '生成失败，请重试', 'warn', 4200);
+            return;
+        }
+        if (data.status && data.status !== 'ok') toast(data.message || '后端生成失败，已放入兜底路线', 'warn', 4200);
+        else if (data.message) toast(data.message, 'ok', 3200);
+
+        if (data.tree && data.tree.id) {
+            try { await api.activateTree(data.tree.id); } catch (err) { /* 忽略 */ }
+        }
+        await loadTrees();
+        store.selectedNodeId = '';
+        updateNodeChip();
+        input.value = '';
+        switchTab('tree');
+        if (store.active) drawEcharts(store.active.data);
+        setPet('happy', { bubble: '路线画好了', restoreAfter: 2000 });
+    } catch (err) {
+        console.error('[tree] 生成失败', err);
+        toast(err && err.name === 'AbortError' ? '生成超时了，请稍后重试' : '生成失败，请确认后端已启动', 'warn', 4200);
+        setPet('sad', { restoreAfter: 1800 });
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '+ 新建路线'; }
+    }
+}
+
+/* ---------------- 掌握度 / 复习 / 知乎资料 ---------------- */
+async function setMastery(nodeId, mastery) {
+    var tree = activeTree();
+    if (!tree) { toast('还没有学习路线', 'warn'); return; }
+    var node = findNodeById(tree.data, nodeId);
+    if (!node) return;
+    var previous = node.mastery;
+
+    node.mastery = mastery;
+    node.status = mastery >= 3 ? 'completed' : (mastery >= 1 ? 'learning' : 'locked');
+    renderStats();
+    if (currentTab === 'tree') drawEcharts(tree.data);
+    updateNodeChip();
+
+    try {
+        var result = await api.progress(tree.id, nodeId, { mastery: mastery });
+        if (result && result.node) {
+            Object.keys(result.node).forEach(function (key) { node[key] = result.node[key]; });
+        }
+        if (result && result.stats) renderStats();
+        if (mastery >= 3) setPet('happy', { bubble: '这个你掌握了！', restoreAfter: 1800 });
+        else setPet('idle');
+    } catch (err) {
+        node.mastery = previous;
+        toast('保存失败：' + (err && err.message), 'warn');
+        renderStats();
+        if (currentTab === 'tree') drawEcharts(tree.data);
+        updateNodeChip();
+    }
+}
+
+async function loadReviews() {
+    try {
+        var data = await api.reviews();
+        store.reviews = Array.isArray(data.due) ? data.due : [];
+    } catch (err) { store.reviews = []; }
+    renderReviewBanner();
+    renderStats();
+}
+
+function renderReviewBanner() {
+    var banner = $('review-banner');
+    var text = $('review-text');
+    if (!banner || !text) return;
+    if (!store.reviews.length) { banner.classList.remove('show'); return; }
+    var names = store.reviews.slice(0, 2).map(function (item) { return item.name; }).join('、');
+    text.textContent = '今天有 ' + store.reviews.length + ' 个节点该复习了：' + names + (store.reviews.length > 2 ? ' 等' : '');
+    banner.classList.add('show');
+}
+
+async function loadAnswers(nodeId) {
+    var tree = activeTree();
+    var box = $('chip-answers');
+    if (!tree || !box) return;
+    box.classList.add('show');
+    box.textContent = '正在找知乎资料…';
+    try {
+        var result = await api.answers(tree.id, nodeId);
+        var answers = (result && result.answers) || [];
+        box.textContent = '';
+        if (!answers.length) { box.textContent = '暂时没找到相关资料'; return; }
+        answers.forEach(function (item) {
+            if (item.url) {
+                var link = document.createElement('a');
+                link.href = item.url; link.textContent = item.title;
+                link.setAttribute('target', '_blank'); link.setAttribute('rel', 'noreferrer noopener');
+                box.appendChild(link);
+            } else {
+                var span = document.createElement('div');
+                span.textContent = item.title + '（示例数据）';
+                box.appendChild(span);
+            }
+        });
+        var node = findNodeById(tree.data, nodeId);
+        if (node) node.answers = answers;
+        if (result && result.mock) toast('知乎能力未配置，当前为演示数据', 'warn', 3200);
+    } catch (err) {
+        box.textContent = '查询失败：' + (err && err.message);
+    }
+}
+
+/** 知乎直答：流式读取 /zhihu/answer，逐字显示 */
+async function askZhihuDirect(question) {
+    switchTab('chat');
+    var pending = appendPendingBubble();
+    var writer = pending ? createTypewriter(pending.target, function () {
+        var box = $('chat-history');
+        if (box) box.scrollTop = box.scrollHeight;
+    }) : null;
+    setPet('thinking');
+    try {
+        var response = await fetch(apiUrl('/zhihu/answer'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: question, model: 'zhida-thinking-1p5' })
+        });
+        if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
+
+        var reader = response.body.getReader();
+        var decoder = new TextDecoder('utf-8');
+        var buffer = '';
+        var done = null;
+        var streamError = '';
+
+        for (;;) {
+            var chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            var index = buffer.indexOf('\n\n');
+            while (index !== -1) {
+                var frame = parseSseFrame(buffer.slice(0, index));
+                buffer = buffer.slice(index + 2);
+                index = buffer.indexOf('\n\n');
+                if (frame.event === 'delta' && frame.data && writer) writer.push(frame.data.t || '');
+                else if (frame.event === 'done') done = frame.data;
+                else if (frame.event === 'error') streamError = (frame.data && frame.data.message) || '直答失败';
+            }
+        }
+
+        if (pending) { pending.wrap.remove(); pending = null; }
+        if (streamError) throw new Error(streamError);
+        pushMessage({ role: 'ai', kind: (done && done.mock) ? 'error' : 'chat', text: (done && done.text) || '（知乎直答没有返回内容）' });
+        setPet('happy', { bubble: '直答来了', restoreAfter: 2000 });
+    } catch (err) {
+        if (pending) { pending.wrap.remove(); pending = null; }
+        console.error('[zhida] 失败', err);
+        pushMessage({ role: 'ai', kind: 'error', text: '知乎直答失败：' + (err && err.message) });
+        setPet('sad', { restoreAfter: 1800 });
+    }
+}
+
+/* ---------------- 图表 ---------------- */
+var STATUS_STYLE = {
+    completed: { color: '#4caf50', borderColor: '#3f9e43', label: '#ffffff' },
+    learning: { color: '#00e5ff', borderColor: '#00e5ff', label: '#ffffff' },
+    locked: { color: '#5c6773', borderColor: '#5c6773', label: '#c3c9d1' }
+};
+
+function toChartNode(node) {
+    var style = STATUS_STYLE[node.status] || STATUS_STYLE.locked;
+    var chart = {
+        id: node.id, name: node.name, status: node.status, mastery: node.mastery || 0,
+        project: node.project || '',
+        itemStyle: {
+            color: style.color, borderColor: style.borderColor,
+            shadowBlur: node.status === 'learning' ? 14 : 0, shadowColor: 'rgba(0,229,255,.75)'
+        },
+        label: { color: style.label },
+        symbolSize: node.status === 'learning' ? 12 : 9
+    };
+    if (node.children && node.children.length) chart.children = node.children.map(toChartNode);
+    return chart;
+}
+
+function buildChartOption(root) {
+    return {
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'item', confine: true,
+            formatter: function (params) {
+                var data = params.data || {};
+                var statusText = data.status === 'completed' ? '已完成' : (data.status === 'learning' ? '学习中' : '未解锁');
+                var html = '<b>' + escapeHtml(data.name) + '</b><br/>状态：' + statusText + '（掌握度 ' + (data.mastery || 0) + '/3）';
+                if (data.project) html += '<br/>项目：' + escapeHtml(data.project);
+                return html;
+            }
+        },
+        series: [{
+            type: 'tree', data: [toChartNode(root)], top: '6%', left: '3%', bottom: '6%', right: '10%',
+            orient: 'LR', symbolSize: 9, edgeShape: 'polyline', edgeForkPosition: '55%',
+            lineStyle: { width: 1.5, color: '#7aa7ff' }, roam: true, expandAndCollapse: true,
+            initialTreeDepth: -1, animationDuration: 500, animationDurationUpdate: 380,
+            label: {
+                position: 'left', verticalAlign: 'middle', align: 'right', fontSize: 11, color: '#ffffff',
+                backgroundColor: 'rgba(18,22,28,.72)', padding: [3, 5], borderRadius: 4, distance: 6
+            },
+            leaves: { label: { position: 'right', align: 'left' } }
+        }]
+    };
+}
+
+function clearChart() {
+    try { if (treeChart && !treeChart.isDisposed()) treeChart.clear(); } catch (err) { /* 忽略 */ }
+    var host = $('main-tree');
+    if (host) host.textContent = '';
+    treeChart = null;
+}
+
+function showChartFallback(message) {
+    try { if (treeChart && !treeChart.isDisposed()) treeChart.dispose(); } catch (err) { /* 忽略 */ }
+    treeChart = null;
+    var host = $('main-tree');
+    if (!host) return;
+    host.textContent = '';
+    var tip = document.createElement('div');
+    tip.className = 'chart-fallback';
+    tip.textContent = message;
+    host.appendChild(tip);
+}
+
+async function drawEcharts(root) {
+    var host = $('main-tree');
+    if (!host) return;
+    if (!root) { clearChart(); return; }
+    if (!host.clientWidth || !host.clientHeight) await nextFrame();
+    if (!host.clientWidth || !host.clientHeight) return;
+
+    var loaded = await ensureLib('echarts', 'echarts');
+    if (!loaded) { showChartFallback('图表组件加载失败：请确认 vendor/echarts.min.js 存在'); return; }
+    if (host.querySelector('.chart-fallback')) host.textContent = '';
+
+    try {
+        if (!treeChart || treeChart.isDisposed()) {
+            treeChart = window.echarts.init(host, null, { renderer: 'canvas' });
+            treeChart.on('click', onChartClick);
+            if (!chartResizeObserver && typeof ResizeObserver === 'function') {
+                chartResizeObserver = new ResizeObserver(function () {
+                    try { if (treeChart && !treeChart.isDisposed()) treeChart.resize(); } catch (err) { /* 忽略 */ }
+                });
+                chartResizeObserver.observe(host);
+            }
+        }
+        treeChart.setOption(buildChartOption(root));
+        treeChart.resize();
+    } catch (err) {
+        console.error('[chart] 绘制失败', err);
+        showChartFallback('图表渲染出错，数据已保留');
+    }
+}
+
+function onChartClick(params) {
+    var data = params && params.data;
+    if (!data || !data.id) return;
+    store.selectedNodeId = data.id;
+    updateNodeChip();
+}
+
+function updateNodeChip() {
+    var chip = $('node-chip');
+    var nameEl = $('node-chip-name');
+    if (!chip || !nameEl) return;
+    var tree = activeTree();
+    var node = (tree && store.selectedNodeId) ? findNodeById(tree.data, store.selectedNodeId) : null;
+    if (!node) { chip.hidden = true; return; }
+    var statusText = node.status === 'completed' ? '已完成' : (node.status === 'learning' ? '学习中' : '未解锁');
+    nameEl.textContent = node.name + ' · ' + statusText;
+    var buttons = chip.querySelectorAll('.mastery-btn');
+    for (var i = 0; i < buttons.length; i++) {
+        buttons[i].classList.toggle('on', Number(buttons[i].dataset.mastery) === (node.mastery || 0));
+    }
+    var answers = $('chip-answers');
+    if (answers) {
+        answers.textContent = '';
+        answers.classList.remove('show');
+        if (node.answers && node.answers.length) {
+            answers.classList.add('show');
+            node.answers.forEach(function (item) {
+                var link = document.createElement('a');
+                link.href = item.url || '#';
+                link.textContent = item.title;
+                link.setAttribute('target', '_blank');
+                answers.appendChild(link);
+            });
+        }
+    }
+    chip.hidden = false;
+}
+
+function renderStats() {
+    var host = document.querySelector('.web-side');
+    if (!host || !IS_WEB) return;
+    var tree = activeTree();
+    var stats = tree ? statsOf(tree.data) : { total: 0, completed: 0, learning: 0, progress: 0 };
+    var counts = (store.quota && store.quota.counts) || {};
+    var keys = Object.keys(counts);
+
+    var html = '';
+    html += '<div class="stat-card"><h3>学习进度 · ' + escapeHtml(tree ? tree.name : '未选择') + '</h3>';
+    html += '<div class="stat-row"><span>已完成 / 总节点</span><b>' + stats.completed + ' / ' + stats.total + '</b></div>';
+    html += '<div class="stat-row"><span>学习中</span><b>' + stats.learning + '</b></div>';
+    html += '<div class="stat-bar"><i style="width:' + stats.progress + '%"></i></div></div>';
+
+    html += '<div class="stat-card"><h3>今日复习</h3>';
+    html += '<div class="stat-row"><span>到期节点</span><b>' + store.reviews.length + '</b></div>';
+    html += '<div style="color:#9fb0c6;margin-top:4px;line-height:1.5">';
+    html += store.reviews.length
+        ? store.reviews.slice(0, 3).map(function (item) { return escapeHtml(item.name); }).join('、')
+        : '暂无到期项，保持节奏就行';
+    html += '</div></div>';
+
+    html += '<div class="stat-card"><h3>知乎能力额度（今日）</h3>';
+    if (keys.length) {
+        keys.forEach(function (key) {
+            html += '<div class="stat-row"><span>' + escapeHtml(key) + '</span><b>' + escapeHtml(counts[key]) + '</b></div>';
+        });
+    } else {
+        html += '<div style="color:#9fb0c6">还没有调用记录</div>';
+    }
+    html += '</div>';
+    host.innerHTML = html;
+}
+
+/* =========================================================================
+ * 8.5 知乎账号（OAuth）
+ * ========================================================================= */
+function loadAuthSid() {
+    try { authSid = localStorage.getItem('liukanshan_auth_sid') || ''; } catch (err) { authSid = ''; }
+}
+
+function saveAuthSid(sid) {
+    authSid = sid || '';
+    try {
+        if (authSid) localStorage.setItem('liukanshan_auth_sid', authSid);
+        else localStorage.removeItem('liukanshan_auth_sid');
+    } catch (err) { /* 忽略 */ }
+}
+
+async function refreshUser() {
+    try {
+        var response = await fetch(apiUrl('/api/me'), { headers: authSid ? { 'X-LKS-Session': authSid } : {} });
+        if (response.status === 401) {
+            store.user = null;
+            renderUserChip();
+            if (currentTab === 'me') renderMe();
+            return null;
+        }
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        var data = await response.json();
+        store.user = data.user || null;
+        store.userMock = !!data.mock;
+    } catch (err) {
+        store.user = null;
+    }
+    renderUserChip();
+    if (currentTab === 'me') renderMe();
+    return store.user;
+}
+
+function renderUserChip() {
+    var host = $('web-user');
+    if (!host) return;
+    host.textContent = '';
+    if (store.user) {
+        var avatar = document.createElement('div');
+        avatar.className = 'avatar-mini';
+        if (store.user.avatar) {
+            var img = document.createElement('img');
+            img.src = store.user.avatar;
+            img.alt = '';
+            avatar.appendChild(img);
+        } else {
+            avatar.textContent = String(store.user.name || '看').slice(0, 1);
+        }
+        var name = document.createElement('span');
+        name.textContent = store.user.name || '已登录';
+        var out = document.createElement('button');
+        out.type = 'button';
+        out.textContent = '退出';
+        out.addEventListener('click', function () { logout(); });
+        host.appendChild(avatar);
+        host.appendChild(name);
+        host.appendChild(out);
+    } else {
+        var login = document.createElement('button');
+        login.type = 'button';
+        login.textContent = '知乎登录';
+        login.addEventListener('click', function () { startLogin(); });
+        host.appendChild(login);
+    }
+}
+
+function startLogin() {
+    if (IS_WEB) { location.href = '/oauth/start'; return; }
+    loginViaDevice();
+}
+
+async function loginViaDevice() {
+    try {
+        var created = await apiPost('/api/login/device', {});
+        toast('已打开浏览器，请在网页里完成授权…', 'ok', 6000);
+        var openExternal = null;
+        try { openExternal = require('electron').shell.openExternal; } catch (err) { openExternal = null; }
+        if (openExternal) openExternal(created.url);
+        else location.href = created.url;
+
+        var deadline = Date.now() + 5 * 60 * 1000;
+        while (Date.now() < deadline) {
+            await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+            var polled = await apiJson('/api/login/device/' + encodeURIComponent(created.code), {}, 8000);
+            if (polled && polled.status === 'authorized' && polled.sid) {
+                saveAuthSid(polled.sid);
+                await refreshUser();
+                toast('登录成功', 'ok');
+                return;
+            }
+        }
+        toast('授权超时，请重试', 'warn');
+    } catch (err) {
+        toast('登录失败：' + (err && err.message), 'warn');
+    }
+}
+
+async function logout() {
+    try { await apiPost('/api/logout', {}); } catch (err) { /* 忽略 */ }
+    saveAuthSid('');
+    store.user = null;
+    renderUserChip();
+    switchTab('chat');
+}
+
+async function loadMoreList(kind, offset) {
+    var box = $('me-list-' + kind);
+    if (!box) return;
+    try {
+        var data = await apiJson('/api/me/' + kind + '?offset=' + offset + '&limit=5', {}, 15000);
+        (data.items || []).forEach(function (item) {
+            var row = document.createElement('div');
+            row.className = 'me-item';
+            var link = document.createElement('a');
+            link.href = item.url || '#';
+            link.textContent = item.title || item.name || '';
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noreferrer noopener');
+            row.appendChild(link);
+            var sub = document.createElement('span');
+            var meta = [];
+            if (item.author) meta.push(item.author);
+            if (item.votes) meta.push(item.votes + ' 赞同');
+            if (item.comments) meta.push(item.comments + ' 评论');
+            sub.textContent = (item.excerpt || item.headline || '') + (meta.length ? '　' + meta.join(' · ') : '');
+            row.appendChild(sub);
+            box.appendChild(row);
+        });
+        var more = document.getElementById('me-more-' + kind);
+        if (more) {
+            more.dataset.offset = String(offset + (data.items || []).length);
+            more.disabled = !data.hasMore;
+            more.textContent = data.hasMore ? '加载更多' : '没有更多了';
+        }
+    } catch (err) {
+        toast('加载失败：' + (err && err.message), 'warn');
+    }
+}
+
+function renderMe() {
+    var host = $('me-content');
+    if (!host) return;
+    host.textContent = '';
+
+    if (!store.user) {
+        var hint = document.createElement('div');
+        hint.className = 'me-hint';
+        hint.textContent = IS_WEB
+            ? '用知乎账号登录后，这里会显示你的资料、关注的人、创作数据；还能把收藏夹里的文章自动归档进你的技能树。'
+            : '桌面端请在 Web 版点「知乎登录」，登录后这里会同步显示。';
+        host.appendChild(hint);
+        var row = document.createElement('div');
+        row.className = 'me-actions';
+        var button = document.createElement('button');
+        button.className = 'primary';
+        button.type = 'button';
+        button.textContent = '知乎登录';
+        button.addEventListener('click', function () { startLogin(); });
+        row.appendChild(button);
+        host.appendChild(row);
+        return;
+    }
+
+    var user = store.user;
+    var profile = document.createElement('div');
+    profile.className = 'me-profile';
+    var avatar = document.createElement('div');
+    avatar.className = 'me-avatar';
+    if (user.avatar) {
+        var avatarImg = document.createElement('img');
+        avatarImg.src = user.avatar;
+        avatarImg.alt = '';
+        avatar.appendChild(avatarImg);
+    } else {
+        avatar.textContent = String(user.name || '看').slice(0, 1);
+    }
+    var meta = document.createElement('div');
+    meta.className = 'me-meta';
+    var title = document.createElement('h3');
+    title.textContent = user.name || '知乎用户';
+    if (store.userMock) {
+        var badge = document.createElement('span');
+        badge.className = 'me-badge';
+        badge.textContent = '演示账号';
+        title.appendChild(badge);
+    }
+    var headline = document.createElement('p');
+    headline.textContent = user.headline || '';
+    meta.appendChild(title);
+    meta.appendChild(headline);
+    profile.appendChild(avatar);
+    profile.appendChild(meta);
+    host.appendChild(profile);
+
+    var actions = document.createElement('div');
+    actions.className = 'me-actions';
+    var importBtn = document.createElement('button');
+    importBtn.className = 'primary';
+    importBtn.type = 'button';
+    importBtn.textContent = '把收藏归档到技能树';
+    importBtn.addEventListener('click', function () { importFavorites(importBtn); });
+    var refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.textContent = '刷新';
+    refreshBtn.addEventListener('click', function () { refreshUser(); });
+    actions.appendChild(importBtn);
+    actions.appendChild(refreshBtn);
+    host.appendChild(actions);
+
+    [['following', '关注的人'], ['creations', '我的创作'], ['favorites', '我的收藏']].forEach(function (pair) {
+        var kind = pair[0];
+        var section = document.createElement('div');
+        section.className = 'me-section';
+        var head = document.createElement('h4');
+        head.textContent = pair[1];
+        section.appendChild(head);
+        var list = document.createElement('div');
+        list.id = 'me-list-' + kind;
+        section.appendChild(list);
+        var more = document.createElement('button');
+        more.id = 'me-more-' + kind;
+        more.type = 'button';
+        more.className = 'quick-chip';
+        more.dataset.offset = '0';
+        more.textContent = '加载更多';
+        more.style.marginTop = '6px';
+        more.addEventListener('click', function () { loadMoreList(kind, Number(more.dataset.offset || 0)); });
+        section.appendChild(more);
+        host.appendChild(section);
+    });
+
+    ['following', 'creations', 'favorites'].forEach(function (kind) { loadMoreList(kind, 0); });
+}
+
+async function importFavorites(button) {
+    if (button) { button.disabled = true; button.textContent = '分析中…'; }
+    try {
+        var proposal = await apiPost('/api/me/import-favorites', {}, 20000);
+        if (!proposal.proposals || !proposal.proposals.length) {
+            toast('收藏里没有能匹配到技能树的内容', 'warn', 3600);
+            return;
+        }
+        var lines = proposal.proposals.map(function (item) { return '「' + item.nodeName + '」← ' + item.items.length + ' 条'; });
+        var ok = false;
+        try {
+            ok = window.confirm('将把这些收藏挂到技能树：\n' + lines.join('\n') + '\n\n（共 ' + (proposal.total || 0) + ' 条收藏，未匹配 ' + ((proposal.unmatched || []).length) + ' 条）');
+        } catch (err) { ok = true; }
+        if (!ok) return;
+
+        var applied = await apiPost('/api/me/import-favorites/apply', { treeId: proposal.treeId, proposals: proposal.proposals }, 20000);
+        toast('已归档 ' + applied.attached + ' 条资料到 ' + applied.nodes + ' 个节点', 'ok', 4200);
+        await loadTrees();
+        if (store.active) drawEcharts(store.active.data);
+        updateNodeChip();
+        setPet('happy', { bubble: '收藏归档好了', restoreAfter: 2200 });
+    } catch (err) {
+        toast('归档失败：' + (err && err.message), 'warn');
+    } finally {
+        if (button) { button.disabled = false; button.textContent = '把收藏归档到技能树'; }
+    }
+}
+
+function showMe() {
+    currentTab = 'me';
+    var chatView = $('view-chat'), treeView = $('view-tree'), meView = $('view-me');
+    if (chatView) chatView.classList.remove('view-active');
+    if (treeView) treeView.classList.remove('view-active');
+    if (meView) meView.classList.add('view-active');
+    var chatBtn = $('tab-chat'), treeBtn = $('tab-tree'), meBtn = $('tab-me');
+    if (chatBtn) chatBtn.classList.remove('active');
+    if (treeBtn) treeBtn.classList.remove('active');
+    if (meBtn) meBtn.classList.add('active');
+    renderMe();
+}
+
+/* =========================================================================
+ * 9. 事件（SSE 优先，轮询兜底）
+ * ========================================================================= */
+function setConnection(ok) {
+    var dot = $('conn-dot');
+    if (dot) {
+        dot.classList.remove('ok', 'bad');
+        dot.classList.add(ok ? 'ok' : 'bad');
+        dot.title = ok ? '后端已连接' : '后端未连接';
+    }
+    if (ok && store.offline) { store.offline = false; syncBadges(); }
+}
+
+function syncBadges() {
+    var demo = $('badge-demo');
+    var offline = $('badge-offline');
+    if (demo) demo.hidden = !store.demo;
+    if (offline) offline.hidden = !store.offline;
+
+    var badges = $('web-badges');
+    if (!badges) return;
+    badges.textContent = '';
+    var items = [];
+    if (store.demo) items.push('演示模式（未配置模型 Key）');
+    if (store.zhihuMock) items.push('知乎能力：示例数据');
+    if (store.offline) items.push('后端未连接');
+    if (!items.length) items.push('已连接后端');
+    items.forEach(function (text) {
+        var span = document.createElement('span');
+        span.className = 'badge' + (text.indexOf('演示') === 0 ? ' demo' : (text.indexOf('知乎') === 0 ? ' mock' : ''));
+        span.textContent = text;
+        badges.appendChild(span);
+    });
+}
+
+function handleEvent(event) {
+    if (!event || !event.type) return;
+    var data = event.data || {};
+
+    if (event.type === 'system_check') {
+        var reply = typeof data.reply === 'string' ? data.reply : '';
+        if (!reply) return;
+        if (!isExpanded) togglePanel(true);
+        pushMessage({ role: 'ai', kind: 'system', text: '🔍 看山巡检：\n' + reply });
+        setPet('happy', { bubble: '刚保存的代码看了', restoreAfter: 2200 });
+        return;
+    }
+
+    if (event.type === 'search_result') {
+        if (!isExpanded) togglePanel(true);
+        pushMessage({ role: 'ai', kind: 'link', text: data.title || '知乎资料', url: data.url || '' });
+        setPet('happy', { restoreAfter: 2200 });
+        return;
+    }
+
+    if (event.type === 'tree_changed' || event.type === 'trees_changed') {
+        loadTrees().then(function () {
+            if (store.active && currentTab === 'tree') drawEcharts(store.active.data);
+            updateNodeChip();
+        });
+        return;
+    }
+
+    if (event.type === 'progress') {
+        loadTrees().then(function () {
+            if (store.active && currentTab === 'tree') drawEcharts(store.active.data);
+        });
+    }
+}
+
+function connectEvents() {
+    if (typeof EventSource !== 'function') { startPolling(); return; }
+    try {
+        eventSource = new EventSource(apiUrl('/events'));
+        eventSource.addEventListener('hello', function () { setConnection(true); });
+        ['system_check', 'search_result', 'tree_changed', 'trees_changed', 'progress'].forEach(function (name) {
+            eventSource.addEventListener(name, function (message) {
+                try { handleEvent(JSON.parse(message.data)); } catch (err) { console.warn('[sse] 解析失败', err); }
+            });
+        });
+        eventSource.onopen = function () { setConnection(true); pollFailures = 0; };
+        eventSource.onerror = function () {
+            pollFailures += 1;
+            setConnection(false);
+            if (pollFailures >= 2) {
+                try { eventSource.close(); } catch (err) { /* 忽略 */ }
+                eventSource = null;
+                startPolling();
+            }
+        };
+    } catch (err) {
+        startPolling();
+    }
+}
+
+function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(async function () {
+        try {
+            var response = await apiFetch('/get_event', {}, 6000);
+            var event = await response.json();
+            setConnection(true);
+            pollFailures = 0;
+            handleEvent(event);
+        } catch (err) {
+            setConnection(false);
+        }
+    }, 3000);
+}
+
+/* =========================================================================
+ * 10. 窗口 / 标签页
+ * ========================================================================= */
+function togglePanel(force) {
+    var body = $('app-body');
+    if (!body) return;
+    if (IS_WEB) return;
+    var next = (typeof force === 'boolean') ? force : !body.classList.contains('is-expanded');
+    if (next === body.classList.contains('is-expanded')) return;
+    isExpanded = next;
+    body.classList.toggle('is-expanded', next);
+
+    if (next) {
+        sendIPC('resize-window', { width: WINDOW_SIZE.expanded.width, height: WINDOW_SIZE.expanded.height, dir: 'expand' });
+        if (currentTab === 'tree') {
+            renderDirectory();
+            if (store.active) drawEcharts(store.active.data);
+            else clearChart();
+        } else {
+            setTimeout(function () { var input = $('chat-input'); if (input) input.focus(); }, 120);
+        }
+    } else {
+        sendIPC('resize-window', { width: WINDOW_SIZE.collapsed.width, height: WINDOW_SIZE.collapsed.height, dir: 'collapse' });
+    }
+    scheduleIdle();
+}
+
+function switchTab(tab) {
+    var next = tab === 'tree' ? 'tree' : 'chat';
+    currentTab = next;
+    var meView = $('view-me');
+    if (meView) meView.classList.remove('view-active');
+    var meBtn = $('tab-me');
+    if (meBtn) meBtn.classList.remove('active');
+    var chatView = $('view-chat'), treeView = $('view-tree'), chatBtn = $('tab-chat'), treeBtn = $('tab-tree');
+    if (chatView) chatView.classList.toggle('view-active', next === 'chat');
+    if (treeView) treeView.classList.toggle('view-active', next === 'tree');
+    if (chatBtn) chatBtn.classList.toggle('active', next === 'chat');
+    if (treeBtn) treeBtn.classList.toggle('active', next === 'tree');
+
+    if (next === 'chat') {
+        setTimeout(scrollChatToBottom, 0);
+        var input = $('chat-input');
+        if (input && (isExpanded || IS_WEB)) input.focus();
+    } else {
+        renderDirectory();
+        if (store.active) drawEcharts(store.active.data);
+        else clearChart();
+    }
+}
+
+/* =========================================================================
+ * 11. 拖拽（Electron）
+ * ========================================================================= */
+var dragState = { active: false, moved: false, onAvatar: false, startX: 0, startY: 0, lastX: 0, lastY: 0 };
+
+function onMouseDown(event) {
+    if (event.button !== 0) return;
+    var target = event.target;
+    if (!target || !target.closest || !target.closest('#draggable-area')) {
+        dragState.active = false; dragState.onAvatar = false; return;
+    }
+    dragState.active = true;
+    dragState.moved = false;
+    dragState.onAvatar = true;
+    dragState.startX = event.screenX; dragState.startY = event.screenY;
+    dragState.lastX = event.screenX; dragState.lastY = event.screenY;
+}
+
+function onMouseMove(event) {
+    if (!dragState.active) return;
+    var totalX = event.screenX - dragState.startX;
+    var totalY = event.screenY - dragState.startY;
+    if (!dragState.moved && (Math.abs(totalX) > 4 || Math.abs(totalY) > 4)) dragState.moved = true;
+    if (!dragState.moved) return;
+    var dx = event.screenX - dragState.lastX;
+    var dy = event.screenY - dragState.lastY;
+    if (!dx && !dy) return;
+    sendIPC('move-window', { dx: dx, dy: dy });
+    dragState.lastX = event.screenX; dragState.lastY = event.screenY;
+    if (event.preventDefault) event.preventDefault();
+}
+
+function onMouseUp(event) {
+    if (event.button !== 0) return;
+    if (dragState.onAvatar && !dragState.moved) togglePanel();
+    dragState.active = false; dragState.onAvatar = false;
+}
+
+/* =========================================================================
+ * 12. 启动
+ * ========================================================================= */
+function buildQuickChips() {
+    var host = $('quick-row');
+    if (!host) return;
+    var chips = [
+        { label: '今天学什么', text: '今天该学什么？按我的路线安排一下。' },
+        { label: '点评当前代码', text: '帮我看看当前这段代码有没有坑。' },
+        { label: '补一个节点', text: '在当前节点下面加一个练习节点。' },
+        { label: '查知乎资料', text: '帮我找找这个知识点的知乎资料。' }
+    ];
+    if (!IS_WEB) chips = chips.slice(0, 3);
+    chips.forEach(function (item) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'quick-chip';
+        button.textContent = item.label;
+        button.addEventListener('click', function () {
+            var input = $('chat-input');
+            if (input) input.value = item.text;
+            sendChat();
+        });
+        host.appendChild(button);
+    });
+}
+
+function bindEvents() {
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', function () { dragState.active = false; dragState.onAvatar = false; });
+    document.addEventListener('paste', handlePaste);
+
+    var closeBtn = $('close-btn');
+    if (closeBtn) closeBtn.addEventListener('click', function () { togglePanel(false); });
+    var clearBtn = $('clear-chat');
+    if (clearBtn) clearBtn.addEventListener('click', clearChatHistory);
+
+    var tabChat = $('tab-chat');
+    if (tabChat) tabChat.addEventListener('click', function () { switchTab('chat'); });
+    var tabTree = $('tab-tree');
+    if (tabTree) tabTree.addEventListener('click', function () { switchTab('tree'); });
+    var tabMe = $('tab-me');
+    if (tabMe) tabMe.addEventListener('click', function () { showMe(); });
+
+    var sendBtn = $('send-btn');
+    if (sendBtn) sendBtn.addEventListener('click', function () { sendChat(); });
+
+    var input = $('chat-input');
+    if (input) {
+        input.addEventListener('keydown', function (event) {
+            if (event.key !== 'Enter') return;
+            if (event.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            sendChat();
+        });
+    }
+
+    var imageClear = $('image-clear');
+    if (imageClear) imageClear.addEventListener('click', clearImage);
+
+    var newTreeBtn = $('new-tree-btn');
+    if (newTreeBtn) newTreeBtn.addEventListener('click', function () { generateNewTree(); });
+    var topicInput = $('new-topic-input');
+    if (topicInput) {
+        topicInput.addEventListener('keydown', function (event) {
+            if (event.key !== 'Enter') return;
+            if (event.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            generateNewTree();
+        });
+    }
+
+    var chipClose = $('node-chip-close');
+    if (chipClose) chipClose.addEventListener('click', function () { store.selectedNodeId = ''; updateNodeChip(); });
+
+    var masteryButtons = document.querySelectorAll('.mastery-btn');
+    for (var i = 0; i < masteryButtons.length; i++) {
+        masteryButtons[i].addEventListener('click', function (event) {
+            var level = Number(event.currentTarget.dataset.mastery);
+            if (store.selectedNodeId) setMastery(store.selectedNodeId, level);
+        });
+    }
+
+    var answersBtn = $('chip-answers-btn');
+    if (answersBtn) answersBtn.addEventListener('click', function () { if (store.selectedNodeId) loadAnswers(store.selectedNodeId); });
+
+    var zidaBtn = $('chip-zida-btn');
+    if (zidaBtn) {
+        zidaBtn.addEventListener('click', function () {
+            var tree = activeTree();
+            var node = (tree && store.selectedNodeId) ? findNodeById(tree.data, store.selectedNodeId) : null;
+            if (!node) { toast('先在图上点一个节点', 'warn'); return; }
+            askZhihuDirect('「' + node.name + '」怎么学？给我一个从零到能跑通的最小路径。');
+        });
+    }
+
+    var askBtn = $('chip-ask-btn');
+    if (askBtn) {
+        askBtn.addEventListener('click', function () {
+            var tree = activeTree();
+            var node = (tree && store.selectedNodeId) ? findNodeById(tree.data, store.selectedNodeId) : null;
+            if (!node) return;
+            switchTab('chat');
+            var box = $('chat-input');
+            if (box) box.value = '「' + node.name + '」这个知识点怎么学？给我一个最小验证步骤。';
+            sendChat();
+        });
+    }
+
+    var reviewAsk = $('review-ask');
+    if (reviewAsk) {
+        reviewAsk.addEventListener('click', function () {
+            switchTab('chat');
+            var box = $('chat-input');
+            if (box) box.value = '今天该复习什么？按我的路线安排一下。';
+            sendChat();
+        });
+    }
+
+    window.addEventListener('resize', function () {
+        try { if (treeChart && !treeChart.isDisposed()) treeChart.resize(); } catch (err) { /* 忽略 */ }
+    });
+}
+
+async function boot() {
+    store.messages = loadMessages();
+    messages = store.messages;
+
+    if (IS_WEB) {
+        document.body.classList.add('web-mode', 'is-expanded');
+        isExpanded = true;
+        var panel = $('main-panel');
+        var bodyRow = document.querySelector('.web-body');
+        var petArea = $('draggable-area');
+        if (bodyRow && panel && petArea) {
+            bodyRow.style.display = 'flex';
+            var petCol = document.createElement('div');
+            petCol.className = 'web-pet';
+            petCol.appendChild(petArea);
+            var side = document.createElement('div');
+            side.className = 'web-side';
+            bodyRow.appendChild(petCol);
+            bodyRow.appendChild(panel);
+            bodyRow.appendChild(side);
+        }
+    }
+
+    bindEvents();
+    buildQuickChips();
+    renderAllMessages();
+    if (!store.messages.length) {
+        pushMessage({ role: 'ai', text: '我是看山。左边是你的技能树，右边是你的代码——遇到硬件问题、写不出来、或者不知道该学什么，都可以问我。' });
+    }
+
+    loadAuthSid();
+    await loadTrees();
+    await loadReviews();
+    await refreshUser();
+    if (/[?&]login=ok/.test(location.search)) {
+        toast('知乎登录成功', 'ok', 3200);
+        try { history.replaceState(null, '', location.pathname); } catch (err) { /* 忽略 */ }
+        setPet('happy', { bubble: '欢迎回来', restoreAfter: 2200 });
+    }
+    if (IS_WEB) {
+        try { store.quota = await api.quota(); } catch (err) { store.quota = null; }
+        renderStats();
+    }
+    switchTab('chat');
+    setConnection(false);
+
+    try {
+        var health = await api.health();
+        store.demo = !!health.demo;
+        store.zhihuMock = !!(health.zhihu && health.zhihu.mock);
+        setConnection(true);
+        syncBadges();
+    } catch (err) {
+        setConnection(false);
+        syncBadges();
+    }
+
+    ensureLib('marked', 'marked').then(function (ok) {
+        if (!ok) console.warn('[boot] marked 加载失败，AI 回复将显示为纯文本');
+        return ensureLib('purify', 'DOMPurify');
+    });
+
+    setPet('idle');
+    connectEvents();
+    setInterval(loadReviews, 60000);
+}
+
+window.addEventListener('error', function (event) {
+    console.error('[window error]', event && event.message, event && event.filename, event && event.lineno);
+});
+window.addEventListener('unhandledrejection', function (event) {
+    console.error('[unhandled rejection]', event && event.reason);
+});
+
+window.__app = {
+    store: store, api: api, setPet: setPet, showBubble: showBubble, switchTab: switchTab,
+    togglePanel: togglePanel, sendChat: sendChat, handleEvent: handleEvent, loadTrees: loadTrees,
+    loadReviews: loadReviews, setMastery: setMastery, drawEcharts: drawEcharts,
+    updateNodeChip: updateNodeChip, compressImage: compressImage, setPendingImage: setPendingImage,
+    clearImage: clearImage, clearChatHistory: clearChatHistory, deleteTree: deleteTree,
+    generateNewTree: generateNewTree, onChartClick: onChartClick, findNodeById: findNodeById,
+    renderStats: renderStats, parseSseFrame: parseSseFrame,
+    refreshUser: refreshUser, renderMe: renderMe, showMe: showMe, startLogin: startLogin,
+    importFavorites: importFavorites, renderUserChip: renderUserChip, logout: logout, askZhihuDirect: askZhihuDirect
+};
+
+try { boot(); } catch (err) { console.error('[boot] 初始化失败', err); }
+</script>
+</body>
+</html>

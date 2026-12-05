@@ -1,0 +1,33 @@
+# 依赖
+node_modules/
+
+# 密钥与本地配置（绝不提交）
+.env
+.env.local
+server/keys.json
+.cloudbase.env
+
+# 运行时数据（学习树 / 进度 / 会话）
+server/data/
+
+# 构建产物与打包文件
+dist/
+out/
+build/
+*.vsix
+_deploy/
+_backup*/
+_test/report-*.json
+_test/_data/
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Python（旧版后端）
+__pycache__/
+*.pyc
+.venv/
+venv/
