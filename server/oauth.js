@@ -299,7 +299,7 @@ async function fetchProfile(token) {
 }
 
 /** 分页拉列表：真实接口 + mock 共用一套返回结构 */
-async function fetchList(kind, token, offset, limit) {
+async function fetchList(kind, token, offset, limit, opts) {
   const size = Math.max(1, Math.min(20, Number(limit) || 5));
   const from = Math.max(0, Number(offset) || 0);
 
@@ -318,28 +318,50 @@ async function fetchList(kind, token, offset, limit) {
 
   const cfg = oauthConfig();
   const target = USER_PATHS[kind] || USER_PATHS.creations;
-  const url = new URL(trimSlash(cfg.apiBase) + target);
-  url.searchParams.set('Limit', String(size));
-  if (kind !== 'favorites') url.searchParams.set('Offset', String(from));   // 近期收藏没有 Offset
+
+  /* 官方文档：/user/contents 的 ContentType 必填；近期收藏（/user/collections）没有 Offset */
+  const makeUrl = (withOffset) => {
+    const built = new URL(trimSlash(cfg.apiBase) + target);
+    built.searchParams.set('Limit', String(size));
+    if (kind === 'creations') built.searchParams.set('ContentType', 'all');
+    if (withOffset && kind !== 'favorites') built.searchParams.set('Offset', String(from));
+    return built;
+  };
 
   // 官方文档：用户数据接口 = Access Secret(Bearer) + X-OAuth-Token + 时间戳
-  const data = await httpJson(url, {
-    headers: {
-      Authorization: 'Bearer ' + (cfg.accessSecret || ''),
-      'X-OAuth-Token': token,
-      'X-Request-Timestamp': String(Math.floor(Date.now() / 1000)),
-      'Content-Type': 'application/json'
+  const headers = {
+    Authorization: 'Bearer ' + (cfg.accessSecret || ''),
+    'X-OAuth-Token': token,
+    'X-Request-Timestamp': String(Math.floor(Date.now() / 1000))
+  };
+
+  let data;
+  try {
+    data = await httpJson(makeUrl(true), { headers: headers });
+  } catch (first) {
+    /* 个别部署对 Offset 敏感：退一步只带 Limit 再试一次，并把两条错误都带出来 */
+    console.warn('[oauth] ' + kind + ' 首次失败（' + (first && first.message) + '），去掉 Offset 重试');
+    try {
+      data = await httpJson(makeUrl(false), { headers: headers });
+    } catch (second) {
+      throw new Error(String((second && second.message) || second) + ' ｜ 首次：' + String(first && first.message));
     }
-  });
+  }
 
   const payload = (data && (data.Data || data.data)) || {};
   const code = data && (data.Code !== undefined ? data.Code : data.code);
+  const shape = (opts && opts.shape) ? describeJson(data) : undefined;
   if (code !== undefined && code !== null && code !== 0 && code !== 20000) {
-    throw new Error('用户数据失败 code=' + code + ' ' + (data.Message || data.message || ''));
+    const error = new Error('用户数据失败 code=' + code + ' ' + (data.Message || data.message || ''));
+    error.shape = shape;
+    throw error;
   }
 
-  const rawItems = payload.Items || payload.items || [];
-  const items = (Array.isArray(rawItems) ? rawItems : []).slice(0, size).map(normalizeUserItem);
+  const rawItems = extractItems(data);
+  if (opts && opts.shape && !rawItems.length) {
+    console.warn('[oauth] 列表解析为 0 条，返回结构：' + JSON.stringify(shape));
+  }
+  const items = rawItems.slice(0, size).map(normalizeUserItem);
   const paging = payload.Paging || payload.paging || {};
   return {
     items: items,
@@ -347,25 +369,65 @@ async function fetchList(kind, token, offset, limit) {
     limit: size,
     total: Number(paging.Totals || paging.totals) || items.length,
     hasMore: paging.IsEnd === false || items.length >= size,
-    mock: false
+    mock: false,
+    shape: shape
   };
 }
 
 /** 官方用户数据字段 → 前端统一结构 */
+/** 只描述 JSON 结构（不含内容），用于诊断返回形状 */
+function describeJson(value, depth) {
+  const level = depth || 0;
+  if (level > 3) return '…';
+  if (Array.isArray(value)) {
+    if (!value.length) return '<array x0>';
+    return ['<array x' + value.length + '>', describeJson(value[0], level + 1)];
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    Object.keys(value).slice(0, 12).forEach((key) => { out[key] = describeJson(value[key], level + 1); });
+    return out;
+  }
+  if (typeof value === 'string') return '<string len=' + value.length + '>';
+  return value;
+}
+
+/** 宽容地从各种包裹里取出数组：Data.Items / data.items / Data(数组) / data(数组) / items / list / results / 顶层数组 */
+function extractItems(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  const wrappers = [data.Data, data.data];
+  for (const wrap of wrappers) {
+    if (Array.isArray(wrap)) return wrap;
+    if (wrap && typeof wrap === 'object') {
+      for (const key of ['Items', 'items', 'list', 'List', 'results', 'Results', 'data']) {
+        if (Array.isArray(wrap[key])) return wrap[key];
+      }
+    }
+  }
+  for (const key of ['Items', 'items', 'list', 'List', 'results', 'Results']) {
+    if (Array.isArray(data[key])) return data[key];
+  }
+  return [];
+}
+
 function normalizeUserItem(item) {
   const author = item.Author || item.author || {};
   return {
-    name: String(item.Name || item.fullname || item.Title || item.title || ''),
-    title: String(item.Title || item.title || item.Name || ''),
-    headline: String(item.Headline || item.headline || author.Headline || ''),
+    /* 关注列表的字段是 Fullname/AvatarUrl（官方文档），创作/收藏是 Title */
+    name: String(item.Name || item.Fullname || item.fullname || item.Title || item.title || ''),
+    title: String(item.Title || item.title || item.Name || item.Fullname || item.fullname || ''),
+    headline: String(item.Headline || item.headline || author.Headline || author.headline || ''),
     excerpt: String(item.Summary || item.summary || item.excerpt || ''),
     url: String(item.Url || item.url || ''),
+    avatar: String(item.AvatarUrl || item.avatar_url || author.AvatarUrl || ''),
     contentType: String(item.ContentType || ''),
     votes: Number(item.LikeCount || item.VoteUpCount || item.voteup_count) || 0,
     comments: Number(item.CommentCount) || 0,
     favorites: Number(item.FavoriteCount) || 0,
+    followers: Number(item.FollowerCount) || 0,
     favTime: Number(item.FavTime) || 0,
-    author: String(author.Name || '')
+    author: String(author.Name || author.Fullname || '')
   };
 }
 
@@ -592,6 +654,8 @@ module.exports = {
   authorizeUrl,
   exchangeToken,
   fetchProfile,
+  extractItems,
+  describeJson,
   fetchList,
   createSession,
   getSession,

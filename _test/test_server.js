@@ -665,6 +665,41 @@ async function main() {
   check('用户数据带秒级时间戳', /^[0-9]{10}$/.test(lastReq.headers['X-Request-Timestamp'] || ''), lastReq.headers['X-Request-Timestamp']);
   check('收藏条目字段归一化', favs.items.length === 1 && favs.items[0].title === 'STM32 时钟树详解' && favs.items[0].excerpt === '一步一步配置' && favs.items[0].author === '老张' && favs.items[0].votes === 12, JSON.stringify(favs.items[0]).slice(0, 140));
 
+  /* 创作必须带 ContentType=all（官方文档必填）；关注条目用 Fullname/AvatarUrl */
+  global.fetch = async (url) => {
+    lastReq = { url: String(url), headers: {}, method: 'GET' };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        Code: 0,
+        Data: {
+          Items: [{ Fullname: '老张搞硬件', Url: 'https://z/1', AvatarUrl: 'https://a/1.jpg', Headline: '十年嵌入式', FollowerCount: 88 }],
+          Paging: { IsEnd: true, Totals: 1 }
+        }
+      })
+    };
+  };
+  const creations = await oauthLib.fetchList('creations', 'oauth-token-1', 0, 5);
+  check('创作接口带 ContentType=all', lastReq.url.indexOf('ContentType=all') !== -1, lastReq.url);
+  const followees = await oauthLib.fetchList('following', 'oauth-token-1', 0, 5);
+  check('关注接口带 Offset', lastReq.url.indexOf('Offset=0') !== -1, lastReq.url);
+  check('关注条目 Fullname 映射成 name', followees.items.length === 1 && followees.items[0].name === '老张搞硬件' && followees.items[0].avatar === 'https://a/1.jpg', JSON.stringify(followees.items[0]).slice(0, 140));
+  check('创作接口能取到数据', creations.items.length === 1, creations.items.length);
+
+  /* Offset 被拒时自动退一步重试 */
+  let attempt = 0;
+  global.fetch = async (url) => {
+    attempt += 1;
+    lastReq = { url: String(url), headers: {}, method: 'GET' };
+    if (String(url).indexOf('Offset=') !== -1) {
+      return { ok: false, status: 400, text: async () => '{"code":20001,"data":"bad offset"}' };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ Code: 0, Data: { Items: [{ Title: 'x' }] } }) };
+  };
+  const retriedOffset = await oauthLib.fetchList('creations', 'oauth-token-1', 0, 5);
+  check('Offset 失败会自动去掉重试', attempt === 2 && retriedOffset.items.length === 1, 'attempt=' + attempt);
+
   config.zhihu.oauthAppId = savedUserCfg.id;
   config.zhihu.oauthAppKey = savedUserCfg.key;
   config.zhihu.accessSecret = savedUserCfg.secret;
@@ -731,6 +766,16 @@ async function main() {
   state.use('shared');
   check('认领后账号分区有这些树', targetTrees >= anonTrees, targetTrees + ' vs ' + anonTrees);
 
+  /* ---------------- 树上下文：指纹校验 + outline 格式 ---------------- */
+  const bogus = await api('POST', '/chat', { message: '这条消息用来测试树校验', tree_id: 'tree_not_exist_123' });
+  check('tree_id 不存在时明确报错而不是悄悄换树', bogus.status === 409 && String(bogus.json && bogus.json.error).indexOf('没有这条学习路线') !== -1, bogus.status + ' ' + (bogus.json && bogus.json.error));
+
+  const fakeTree = treeLib.normalizeNode({ name: '根节点', children: [{ name: '甲节点', mastery: 2 }, { name: '乙节点' }] }, 0);
+  const outlineText = treeLib.outline(fakeTree, 4000);
+  check('outline 带节点 id 与掌握度', outlineText.indexOf('掌握度') !== -1 && outlineText.indexOf('] 根节点') !== -1, outlineText.split(String.fromCharCode(10))[0]);
+  const outlineShort = treeLib.outline(fakeTree, 24);
+  check('outline 截断时给出提示', outlineShort.indexOf('此处只列') !== -1, outlineShort.slice(-70));
+
   /* ---------------- 多租户隔离 ---------------- */
   const anonA = { Cookie: 'lks_anon=aaaaaaaaaaaa1111', 'X-LKS-Tenant': 'auto' };
   const anonB = { Cookie: 'lks_anon=bbbbbbbbbbbb2222', 'X-LKS-Tenant': 'auto' };
@@ -755,6 +800,24 @@ async function main() {
   check('state.json 已落盘', Array.isArray(saved.trees) && saved.trees.length >= 1, saved.trees.length);
   check('落盘数据里没有 itemStyle 污染', JSON.stringify(saved).indexOf('itemStyle') === -1);
   check('落盘数据含掌握度字段', JSON.stringify(saved).indexOf('"mastery"') !== -1);
+
+  /* ---------------- 用户列表：宽容解析 ---------------- */
+  const shapeLib = require(path.join(ROOT, 'server', 'oauth'));
+  const shapes = [
+    { Data: { Items: [{ Title: 'A' }] } },
+    { data: { items: [{ Title: 'B' }] } },
+    { Code: 0, Data: [{ Title: 'C' }] },
+    { data: [{ Title: 'D' }] },
+    { items: [{ Title: 'E' }] },
+    { data: { list: [{ Title: 'F' }] } },
+    [{ Title: 'G' }]
+  ];
+  const picked = shapes.map((sample) => {
+    const list = shapeLib.extractItems(sample);
+    return list.length ? list[0].Title : '';
+  }).join('');
+  check('列表宽容解析覆盖 7 种包裹', picked === 'ABCDEFG', picked);
+  check('结构摘要不泄露内容', JSON.stringify(shapeLib.describeJson({ Data: { Items: [{ Title: '敏感标题' }] } })).indexOf('敏感') === -1, JSON.stringify(shapeLib.describeJson({ Data: { Items: [{ Title: '敏感标题' }] } })));
 
   server.close();
   await sleep(50);

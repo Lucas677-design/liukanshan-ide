@@ -254,6 +254,7 @@
     .me-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0; }
     .me-actions button { border: 1px solid #d5d8dd; background: #fff; color: #33475f; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
     .me-actions button.primary { background: #0084ff; border-color: #0084ff; color: #fff; }
+    .me-actions button.ghost { background: #f5f7fa; color: #5a6675; }
     .me-actions button:disabled { opacity: .55; cursor: default; }
     .me-hint { font-size: 12px; color: #8a8f98; line-height: 1.6; padding: 8px 0; }
     .me-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #fff7e6; color: #a9680a; border: 1px solid #f3dcae; margin-left: 6px; }
@@ -479,6 +480,14 @@ function renderTenantChip() {
     chip.title = shared ? '当前使用的是公用演示数据，改动所有人可见 —— 点击切回我的空间' : '当前是你自己的学习数据 —— 点击进入体验号看示例';
 }
 
+/** 会话 + 租户身份头：所有请求都应带上（裸 fetch 尤其容易漏） */
+function identityHeaders() {
+    var headers = {};
+    if (authSid) headers['X-LKS-Session'] = authSid;
+    if (currentTenant() === 'shared') headers['X-LKS-Tenant'] = 'shared';
+    return headers;
+}
+
 async function apiFetch(path, options, timeoutMs) {
     var controller = new AbortController();
     var timer = setTimeout(function () { controller.abort(); }, timeoutMs || 20000);
@@ -530,7 +539,7 @@ var api = {
  * 3. 运行时状态
  * ========================================================================= */
 var store = {
-    trees: [], active: null, activeTreeId: '', messages: [], selectedNodeId: '',
+    trees: [], active: null, activeTreeId: '', pendingTreeId: '', messages: [], selectedNodeId: '',
     demo: false, zhihuMock: false, offline: false, reviews: [], quota: null, user: null, userMock: false
 };
 var messages = store.messages;
@@ -561,7 +570,7 @@ function loadMessages() {
     return raw.filter(function (msg) {
         return isPlainObject(msg) && (msg.role === 'user' || msg.role === 'ai') && typeof msg.text === 'string';
     }).map(function (msg) {
-        return { role: msg.role, kind: msg.kind || 'chat', text: msg.text, url: typeof msg.url === 'string' ? msg.url : '', ts: Number(msg.ts) || 0 };
+        return { role: msg.role, kind: msg.kind || 'chat', text: msg.text, url: typeof msg.url === 'string' ? msg.url : '', ts: Number(msg.ts) || 0, treeId: typeof msg.treeId === 'string' ? msg.treeId : '' };
     }).slice(-LIMITS.messages);
 }
 
@@ -653,7 +662,7 @@ function buildMessageElement(msg) {
 }
 
 function pushMessage(msg, options) {
-    var record = { role: msg.role, kind: msg.kind || 'chat', text: String(msg.text == null ? '' : msg.text), url: msg.url || '', ts: Date.now() };
+    var record = { role: msg.role, kind: msg.kind || 'chat', text: String(msg.text == null ? '' : msg.text), url: msg.url || '', ts: Date.now(), treeId: store.activeTreeId || '' };
     store.messages.push(record);
     if (store.messages.length > LIMITS.messages) store.messages = store.messages.slice(-LIMITS.messages);
     messages = store.messages;
@@ -669,7 +678,10 @@ function renderAllMessages() {
     var box = $('chat-history');
     if (!box) return;
     box.textContent = '';
-    for (var i = 0; i < store.messages.length; i++) box.appendChild(buildMessageElement(store.messages[i]));
+    for (var i = 0; i < store.messages.length; i++) {
+        if (!sameTree(store.messages[i])) continue;
+        box.appendChild(buildMessageElement(store.messages[i]));
+    }
     scrollChatToBottom();
 }
 
@@ -741,9 +753,17 @@ function setSending(flag) {
     if (isSending) setPet('thinking'); else setPet('idle');
 }
 
+/** 消息是否属于当前树（老消息无 treeId，视为属于当前树） */
+function sameTree(msg) {
+    if (!msg) return false;
+    if (!msg.treeId) return true;
+    if (!store.activeTreeId) return true;   // 树还没加载完时不做过滤
+    return msg.treeId === store.activeTreeId;
+}
+
 function buildHistory() {
     var usable = store.messages.filter(function (msg) {
-        return (msg.role === 'user' || msg.role === 'ai') && (msg.kind === 'chat' || msg.kind === 'system') && msg.text;
+        return !sameTree(msg) ? false : ((msg.role === 'user' || msg.role === 'ai') && (msg.kind === 'chat' || msg.kind === 'system') && msg.text);
     });
     return usable.slice(0, -1).slice(-LIMITS.historyEntries).map(function (msg) {
         return { role: msg.role === 'user' ? 'user' : 'assistant', content: msg.text.slice(0, LIMITS.historyChars) };
@@ -802,9 +822,25 @@ function parseSseFrame(block) {
     return { event: event, data: parsed };
 }
 
+var metaRetryDone = false;
+
 function applyMeta(meta) {
+    if (!meta) return;
     if (meta.demo) { store.demo = true; syncBadges(); }
     if (meta.zhihuMock) { store.zhihuMock = true; syncBadges(); }
+
+    /* 后端识别的树和本地选中的不一致：提示并同步一次（多半是身份/分区错位） */
+    if (meta.treeId && store.activeTreeId && meta.treeId !== store.activeTreeId) {
+        console.warn('[chat] 树不一致：后端=' + meta.treeId + ' 本地=' + store.activeTreeId);
+        toast('后端识别的路线与你选中的不一致，正在重新同步…', 'warn');
+        if (!metaRetryDone) {
+            metaRetryDone = true;
+            loadTrees().then(function () {
+                if (store.active && currentTab === 'tree') drawEcharts(store.active.data);
+            });
+        }
+    }
+    if (meta.treeId && meta.treeId === store.activeTreeId) metaRetryDone = false;
 }
 
 async function sendChat() {
@@ -835,13 +871,17 @@ async function sendChat() {
         active_tree: tree ? tree.name : '',
         selected_node: selected ? selected.name : '',
         selected_tree_node_id: selected ? selected.id : '',
+        tree_id: store.activeTreeId || '',
+        tree_name: (store.active && store.active.name) || '',
+        node_count: (store.active && store.active.data) ? statsOf(store.active.data).total : 0,
+        history_tree_id: store.activeTreeId || '',
         history: buildHistory()
     };
 
     try {
         var response = await fetch(apiUrl('/chat/stream'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+            headers: Object.assign({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }, identityHeaders()),
             body: JSON.stringify(body)
         });
         if (!response.ok || !response.body) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
@@ -1007,9 +1047,13 @@ function hydrateFromCache() {
     return !!store.active;
 }
 
+var treeSeq = 0;
+
 async function loadTrees() {
+    var seq = ++treeSeq;
     try {
         var data = await api.trees();
+        if (seq !== treeSeq) return false;   // 过期响应丢弃
         store.trees = Array.isArray(data.trees) ? data.trees : [];
         store.active = data.active || null;
         store.activeTreeId = data.activeTreeId || (store.active ? store.active.id : '');
@@ -1020,9 +1064,10 @@ async function loadTrees() {
         renderStats();
         return true;
     } catch (err) {
+        if (seq !== treeSeq) return false;
         console.warn('[tree] 读取失败，使用本地镜像', err && err.message);
         store.offline = true;
-        hydrateFromCache();
+        if (!store.trees.length || !store.active) hydrateFromCache();
         syncBadges();
         renderDirectory();
         renderStats();
@@ -1090,10 +1135,13 @@ async function selectTree(id) {
     try {
         await api.activateTree(id);
         await loadTrees();
+        if (store.activeTreeId !== id) store.activeTreeId = id;
+        store.pendingTreeId = '';
         store.selectedNodeId = '';
         updateNodeChip();
         if (store.active) drawEcharts(store.active.data);
     } catch (err) {
+        store.pendingTreeId = '';
         toast('切换路线失败：' + (err && err.message), 'warn');
     }
 }
@@ -1218,7 +1266,7 @@ async function loadAnswers(nodeId) {
         var result = await api.answers(tree.id, nodeId);
         var answers = (result && result.answers) || [];
         box.textContent = '';
-        if (!answers.length) { box.textContent = '暂时没找到相关资料'; return; }
+        if (!answers.length) { box.textContent = (result && result.mock) ? '暂时没有高相关资料（知乎额度可能不足）' : '暂时没找到相关资料'; return; }
         answers.forEach(function (item) {
             if (item.url) {
                 var link = document.createElement('a');
@@ -1251,7 +1299,7 @@ async function askZhihuDirect(question) {
     try {
         var response = await fetch(apiUrl('/zhihu/answer'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: Object.assign({ 'Content-Type': 'application/json' }, identityHeaders()),
             body: JSON.stringify({ question: question, model: 'zhida-thinking-1p5' })
         });
         if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
@@ -1463,6 +1511,30 @@ function renderStats() {
 /* =========================================================================
  * 8.5 知乎账号（OAuth）
  * ========================================================================= */
+/** 登录回跳后：接管 sid（cookie 丢了也能用），并提示成功/失败原因 */
+function consumeAuthParams() {
+    var params;
+    try { params = new URLSearchParams(location.search); } catch (err) { return; }
+    var sid = params.get('sid');
+    var login = params.get('login');
+    if (sid) saveAuthSid(sid);
+    if (sid || login) {
+        params.delete('sid');
+        var rest = params.toString();
+        var next = location.pathname + (rest ? '?' + rest : '') + location.hash;
+        try { history.replaceState(null, '', next); } catch (err) { /* 忽略 */ }
+    }
+    if (login === 'fail') {
+        fetch(apiUrl('/api/oauth/last-error') + (apiUrl('/api/oauth/last-error').indexOf('?') === -1 ? '?' : '&') + 't=' + Date.now())
+            .then(function (res) { return res.json(); })
+            .then(function (data) {
+                var message = (data && data.error && data.error.message) || '';
+                toast('知乎登录失败：' + (message || '请重新点一次登录'), 'warn', 6000);
+            })
+            .catch(function () { toast('知乎登录失败，请重新点一次登录', 'warn'); });
+    }
+}
+
 function loadAuthSid() {
     try { authSid = localStorage.getItem('liukanshan_auth_sid') || ''; } catch (err) { authSid = ''; }
 }
@@ -1477,7 +1549,7 @@ function saveAuthSid(sid) {
 
 async function refreshUser() {
     try {
-        var response = await fetch(apiUrl('/api/me'), { headers: authSid ? { 'X-LKS-Session': authSid } : {} });
+        var response = await fetch(apiUrl('/api/me'), { headers: identityHeaders() });
         if (response.status === 401) {
             store.user = null;
             renderUserChip();
@@ -1526,6 +1598,18 @@ function renderUserChip() {
         login.textContent = '知乎登录';
         login.addEventListener('click', function () { startLogin(); });
         host.appendChild(login);
+    }
+}
+
+/* 演示账号：不依赖真实 OAuth，先让人看到"我的"页长什么样 */
+async function startDemoLogin() {
+    try {
+        await apiFetch('/api/login/demo', { method: 'POST' });
+        await refreshUser();
+        renderMe();
+        toast('已切换到演示账号（示例数据，非真实知乎账号）', 'ok');
+    } catch (err) {
+        toast('演示登录失败：' + (err && err.message), 'warn');
     }
 }
 
@@ -1598,6 +1682,7 @@ async function loadMoreList(kind, offset) {
             more.textContent = data.hasMore ? '加载更多' : '没有更多了';
         }
     } catch (err) {
+        if (box) box.textContent = '读取失败：' + (err && err.message);
         toast('加载失败：' + (err && err.message), 'warn');
     }
 }
@@ -1614,6 +1699,10 @@ function renderMe() {
             ? '用知乎账号登录后，这里会显示你的资料、关注的人、创作数据；还能把收藏夹里的文章自动归档进你的技能树。'
             : '桌面端请在 Web 版点「知乎登录」，登录后这里会同步显示。';
         host.appendChild(hint);
+        var hint2 = document.createElement('div');
+        hint2.className = 'me-hint';
+        hint2.textContent = '真实登录会读取你自己账号的资料、关注与创作；如果平台回调暂时不可用，可以点「查看示例」用演示账号看完整页面。';
+        host.appendChild(hint2);
         var row = document.createElement('div');
         row.className = 'me-actions';
         var button = document.createElement('button');
@@ -1622,6 +1711,12 @@ function renderMe() {
         button.textContent = '知乎登录';
         button.addEventListener('click', function () { startLogin(); });
         row.appendChild(button);
+        var demoButton = document.createElement('button');
+        demoButton.type = 'button';
+        demoButton.className = 'ghost';
+        demoButton.textContent = '查看示例（演示账号）';
+        demoButton.addEventListener('click', function () { startDemoLogin(); });
+        row.appendChild(demoButton);
         host.appendChild(row);
         return;
     }
@@ -1794,6 +1889,7 @@ function handleEvent(event) {
     }
 
     if (event.type === 'tree_changed' || event.type === 'trees_changed') {
+        if (store.pendingTreeId) return;
         loadTrees().then(function () {
             if (store.active && currentTab === 'tree') drawEcharts(store.active.data);
             updateNodeChip();
@@ -1802,6 +1898,7 @@ function handleEvent(event) {
     }
 
     if (event.type === 'progress') {
+        if (store.pendingTreeId) return;
         loadTrees().then(function () {
             if (store.active && currentTab === 'tree') drawEcharts(store.active.data);
         });
@@ -2106,6 +2203,7 @@ async function boot() {
     }
 
     loadAuthSid();
+    consumeAuthParams();
     await loadTrees();
     await loadReviews();
     await refreshUser();

@@ -151,6 +151,12 @@ function buildRedirectUri(req, url) {
 }
 
 /** 登录成功后落回的地址：带分享码（有些部署平台没它会把页面拦掉） */
+/** 把会话 id 拼进跳转地址：某些代理会丢掉 302 上的 Set-Cookie，前端用 localStorage 兜底 */
+function withSid(pathname, sid) {
+  if (!pathname || !sid) return pathname;
+  return pathname + (pathname.indexOf('?') === -1 ? '?' : '&') + 'sid=' + encodeURIComponent(sid);
+}
+
 function loginOkPath() {
   const share = String(config.zhihu.oauthShareCode || '').trim();
   return share ? '/?sharecode=' + encodeURIComponent(share) + '&login=ok' : '/?login=ok';
@@ -266,9 +272,30 @@ async function buildChatContext(body) {
     }
   }
 
+  /* 树指纹校验：前端传了 tree_id 但当前空间没有它 → 明确报错，绝不悄悄换一棵树 */
+  const requestedTreeId = clampText(body.tree_id || body.treeId || '', 80);
+  if (requestedTreeId && (!treeItem || treeItem.id !== requestedTreeId)) {
+    return {
+      error: '当前空间里没有这条学习路线（可能刚切换了路线，或身份/分区不一致），请刷新页面后再试',
+      requestedTreeId: requestedTreeId,
+      resolvedTreeId: treeItem ? treeItem.id : ''
+    };
+  }
+  const clientNodeCount = Number(body.node_count || body.nodeCount || 0);
+  if (clientNodeCount > 0 && treeItem) {
+    const serverCount = tree.stats(treeItem.data).total;
+    if (serverCount !== clientNodeCount) {
+      console.log('[chat] 节点数不一致（前端 ' + clientNodeCount + ' / 服务端 ' + serverCount + '），以服务端为准');
+    }
+  }
+  const outlineText = treeItem ? tree.outline(treeItem.data, MAX.treeContextChars) : '';
+  const treeTotal = treeItem ? tree.stats(treeItem.data).total : 0;
+
   const systemPrompt = prompt.buildChatPrompt({
     activeTree: treeItem ? treeItem.name : '',
-    treeContext: treeItem ? tree.outline(treeItem.data, MAX.treeContextChars) : '',
+    treeContext: outlineText,
+    treeTotal: treeTotal,
+    treeTruncated: outlineText.indexOf('此处只列') !== -1,
     selectedNode: node ? node.name : selectedName,
     selectedNodeInfo: node,
     codeStyle: codeStyle,
@@ -337,6 +364,7 @@ function finalizeReply(rawText, treeItem) {
 
 async function chatJson(body) {
   const ctx = await buildChatContext(body);
+  if (ctx.error) throw Object.assign(new Error(ctx.error), { status: 409 });
   let result;
   if (body.image && String(body.image).length > 64) {
     result = await llm.visionChat({ message: ctx.message, image: body.image });
@@ -365,6 +393,11 @@ async function chatJson(body) {
 
 async function chatStream(body, sse) {
   const ctx = await buildChatContext(body);
+  if (ctx.error) {
+    sse.send('error', { message: ctx.error });
+    sse.close();
+    return;
+  }
   sse.send('meta', {
     treeId: ctx.treeItem ? ctx.treeItem.id : '',
     treeName: ctx.treeItem ? ctx.treeItem.name : '',
@@ -987,7 +1020,7 @@ async function route(req, res) {
         } catch (claimErr) {
           console.warn('[tenant] 认领失败:', claimErr && claimErr.message);
         }
-        res.writeHead(302, { Location: loginOkPath(), 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
+        res.writeHead(302, { Location: withSid(loginOkPath(), session.sid), 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
         res.end();
         return;
       }
@@ -1009,7 +1042,7 @@ async function route(req, res) {
       const stateValue = url.searchParams.get('state') || '';
       if (oauth.isMock()) {
         const session = oauth.mockLogin('');
-        res.writeHead(302, { Location: loginOkPath(), 'Set-Cookie': oauth.cookieHeader(session.sid) });
+        res.writeHead(302, { Location: withSid(loginOkPath(), session.sid), 'Set-Cookie': oauth.cookieHeader(session.sid) });
         res.end();
         return;
       }
@@ -1038,7 +1071,7 @@ async function route(req, res) {
         } catch (claimErr) {
           console.warn('[tenant] 认领失败:', claimErr && claimErr.message);
         }
-        res.writeHead(302, { Location: loginOkPath(), 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
+        res.writeHead(302, { Location: withSid(loginOkPath(), session.sid), 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
         res.end();
       } catch (err) {
         noteOAuthError(err && err.message);
@@ -1113,10 +1146,10 @@ async function route(req, res) {
       };
       for (const kind of ['following', 'creations', 'favorites']) {
         try {
-          const data = await oauth.fetchList(kind, session.token, 0, 2);
-          result.lists[kind] = { ok: true, count: (data.items || []).length, mock: !!data.mock };
+          const data = await oauth.fetchList(kind, session.token, 0, 2, { shape: true });
+          result.lists[kind] = { ok: true, count: (data.items || []).length, mock: !!data.mock, shape: data.shape || null };
         } catch (err) {
-          result.lists[kind] = { ok: false, error: clampText(err && err.message, 200) };
+          result.lists[kind] = { ok: false, error: clampText(err && err.message, 200), shape: (err && err.shape) || null };
         }
       }
       util.sendJson(res, 200, result);
