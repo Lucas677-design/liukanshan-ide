@@ -60,7 +60,10 @@ const ROUTE_LIST = [
     'POST /api/login/device',
     'GET /api/login/device/:code',
     'GET /api/me',
+    'POST /api/login/demo',
     'POST /api/logout',
+    'GET /api/oauth/last-error',
+    'GET /api/me/health',
     'GET /api/me/:kind',
     'POST /api/me/import-favorites',
     'POST /api/me/import-favorites/apply'
@@ -133,6 +136,31 @@ function rateLimited(res, req, kind) {
     limit: limit
   });
   return true;
+}
+
+/** 计算授权回调：显式参数 > 固定配置（可拼分享码）> 按请求来源推导 */
+function buildRedirectUri(req, url) {
+  const explicit = url.searchParams.get('redirect_uri');
+  if (explicit) return explicit;
+
+  /* 固定配置原样发送：知乎按"不带 query"校验，多一个参数就会被判无效。
+     分享码只用于登录成功后的落回地址（loginOkPath）。 */
+  const fixed = String(config.zhihu.oauthRedirectUri || '').trim();
+  if (fixed) return fixed;
+  return originOf(req) + '/oauth/callback';
+}
+
+/** 登录成功后落回的地址：带分享码（有些部署平台没它会把页面拦掉） */
+function loginOkPath() {
+  const share = String(config.zhihu.oauthShareCode || '').trim();
+  return share ? '/?sharecode=' + encodeURIComponent(share) + '&login=ok' : '/?login=ok';
+}
+
+let lastOAuthError = null;
+
+function noteOAuthError(message) {
+  lastOAuthError = { message: String(message || '').slice(0, 300), at: Date.now() };
+  console.error('[oauth] 登录失败:', lastOAuthError.message);
 }
 
 function originOf(req) {
@@ -222,10 +250,17 @@ async function buildChatContext(body) {
 
   // 参考资料：只有"像问题"的消息才去查，避免每句"嗯"都消耗知乎额度
   let references = [];
+  let searchQuery = '';
   const wantsKnowledge = !body.image && message.length >= 6 && /[?？吗呢怎么如何为什么]|教程|区别|原理|报错|错误/.test(message);
   if (wantsKnowledge) {
+    /* B 方案：用树名当领域词，禁用写死"嵌入式" */
+    const treeName = treeItem ? treeItem.name : '';
+    const nodeName = node ? node.name : selectedName;
+    searchQuery = zhihu.buildSearchQuery([nodeName, treeName, message.replace(/[?？!！。，,]/g, ' ')], 60);
     try {
-      references = await zhihu.search(message.slice(0, 80), 3, '', { background: true });
+      const raw = await zhihu.search(searchQuery, 6, '', { background: true });
+      references = zhihu.filterRelevant(raw, [treeName, nodeName, message], 0.1);
+      if (!references.length) console.log('[chat] 参考资料无高相关结果，已丢弃（query=' + searchQuery + '）');
     } catch (err) {
       console.warn('[chat] 知乎检索失败:', err && err.message);
     }
@@ -242,11 +277,37 @@ async function buildChatContext(body) {
     codeContext: codeContext
   });
 
+  /* 历史只属于"发起时的那条树"：和当前树不一致就整段丢弃，避免串话题 */
+  let history = validateHistory(body.history);
+  const historyTreeId = clampText(body.history_tree_id || body.historyTreeId || '', 80);
+  if (history.length && historyTreeId && treeItem && historyTreeId !== treeItem.id) {
+    console.log('[chat] 历史属于其它路线（' + historyTreeId + ' ≠ ' + treeItem.id + '），已丢弃 ' + history.length + ' 条');
+    history = [];
+  }
+
   const messages = [{ role: 'system', content: systemPrompt }]
-    .concat(validateHistory(body.history))
+    .concat(history)
     .concat([{ role: 'user', content: message || '（用户没有输入内容）' }]);
 
   return { treeItem: treeItem, node: node, message: message, references: references, messages: messages, codeContext: codeContext, due: due };
+}
+
+/** 正文里真正标注了 [n] 才追加引用区（避免"参考资料"张冠李戴） */
+function appendCitationsIfUsed(text, references) {
+  const list = Array.isArray(references) ? references : [];
+  if (!list.length || !text) return text;
+  const cited = [];
+  list.forEach((item, index) => {
+    const mark = '[' + (index + 1) + ']';
+    if (text.indexOf(mark) !== -1) cited.push({ index: index + 1, item: item });
+  });
+  if (!cited.length) return text;
+  const lines = cited.map((entry) => {
+    const title = String(entry.item.title || '').slice(0, 80);
+    const url = String(entry.item.url || '');
+    return '[' + entry.index + '] ' + title + (url ? ' —— ' + url : '');
+  });
+  return text + '\n\n参考资料（来自知乎）\n' + lines.join('\n');
 }
 
 function finalizeReply(rawText, treeItem) {
@@ -289,7 +350,7 @@ async function chatJson(body) {
   }
 
   const finalized = finalizeReply(result.text || '', ctx.treeItem);
-  const reply = finalized.text + prompt.formatCitations(ctx.references);
+  const reply = appendCitationsIfUsed(finalized.text, ctx.references);
 
   return {
     reply: reply,
@@ -340,7 +401,7 @@ async function chatStream(body, sse) {
 
   hold.finish();
   const finalized = finalizeReply(hold.text || result.text || '', ctx.treeItem);
-  const reply = finalized.text + prompt.formatCitations(ctx.references);
+  const reply = appendCitationsIfUsed(finalized.text, ctx.references);
 
   sse.send('done', {
     reply: reply,
@@ -759,7 +820,7 @@ async function route(req, res) {
           util.sendJson(res, 404, { error: '节点不存在' });
           return;
         }
-        const answers = await zhihu.answersForNode(target.name);
+        const answers = await zhihu.answersForNode(target.name, item.name);
         const node = state.addAnswers(treeId, body.nodeId, answers);
         util.sendJson(res, 200, { node: node, answers: answers, mock: zhihu.isMock() });
         return;
@@ -904,13 +965,16 @@ async function route(req, res) {
 
     /* ---------------- OAuth：知乎账号登录 ---------------- */
     if (req.method === 'GET' && pathname === '/api/oauth/status') {
-      util.sendJson(res, 200, oauth.status());
+      util.sendJson(res, 200, Object.assign({}, oauth.status(), {
+        redirectUri: config.zhihu.oauthRedirectUri || null,
+        effectiveRedirect: buildRedirectUri(req, url)
+      }));
       return;
     }
 
     if (req.method === 'GET' && pathname === '/oauth/start') {
       const device = url.searchParams.get('device') || '';
-      const redirectUri = url.searchParams.get('redirect_uri') || (originOf(req) + '/oauth/callback');
+      const redirectUri = buildRedirectUri(req, url);
       if (oauth.isMock()) {
         const session = oauth.mockLogin(device);
         /* 登录认领：把匿名空间的进度并进账号 */
@@ -923,7 +987,7 @@ async function route(req, res) {
         } catch (claimErr) {
           console.warn('[tenant] 认领失败:', claimErr && claimErr.message);
         }
-        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
+        res.writeHead(302, { Location: loginOkPath(), 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
         res.end();
         return;
       }
@@ -933,14 +997,19 @@ async function route(req, res) {
       return;
     }
 
-    // 官方黑客松 Skill 约定用 /auth/callback；两个路径都接受，避免与平台登记值不一致
-    if (req.method === 'GET' && (pathname === '/oauth/callback' || pathname === '/auth/callback')) {
+    // 官方黑客松 Skill 约定用 /auth/callback；两个路径都接受，避免与平台登记值不一致。
+    // 另外：平台可能把回调登记成首页/任意路径，只要带 code+state 回来也在这里完成登录。
+    const inboundCode = url.searchParams.get('authorization_code') || url.searchParams.get('code') || '';
+    const inboundState = url.searchParams.get('state') || '';
+    const looksLikeCallback = (inboundCode && inboundState)
+      && (pathname === '/' || pathname === '/index.html' || pathname === '/auth/callback' || pathname === '/oauth/callback');
+    if (req.method === 'GET' && (pathname === '/oauth/callback' || pathname === '/auth/callback' || looksLikeCallback)) {
       // 官方文档：回调携带的是 authorization_code；同时兼容 code
       const code = url.searchParams.get('authorization_code') || url.searchParams.get('code') || '';
       const stateValue = url.searchParams.get('state') || '';
       if (oauth.isMock()) {
         const session = oauth.mockLogin('');
-        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': oauth.cookieHeader(session.sid) });
+        res.writeHead(302, { Location: loginOkPath(), 'Set-Cookie': oauth.cookieHeader(session.sid) });
         res.end();
         return;
       }
@@ -969,11 +1038,13 @@ async function route(req, res) {
         } catch (claimErr) {
           console.warn('[tenant] 认领失败:', claimErr && claimErr.message);
         }
-        res.writeHead(302, { Location: '/?login=ok', 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
+        res.writeHead(302, { Location: loginOkPath(), 'Set-Cookie': [oauth.cookieHeader(session.sid), 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax'].join(', ') });
         res.end();
       } catch (err) {
-        console.error('[oauth] 回调失败:', err && err.message);
-        util.sendText(res, 502, '登录失败：' + clampText(err && err.message, 200));
+        noteOAuthError(err && err.message);
+        const back = loginOkPath().replace('login=ok', 'login=fail');
+        res.writeHead(302, { Location: back, 'Set-Cookie': 'lks_anon=; Path=/; Max-Age=0; SameSite=Lax' });
+        res.end();
       }
       return;
     }
@@ -1000,7 +1071,15 @@ async function route(req, res) {
         util.sendJson(res, 401, { error: '未登录' });
         return;
       }
-      util.sendJson(res, 200, { loggedIn: true, user: session.profile, mock: oauth.isMock() });
+      util.sendJson(res, 200, { loggedIn: true, user: session.profile, mock: oauth.isMock() || !!session.demo, demo: !!session.demo });
+      return;
+    }
+
+    /* 演示账号：不依赖真实 OAuth，任何模式下都能给"我的"页填充示例数据 */
+    if (req.method === 'POST' && pathname === '/api/login/demo') {
+      const session = oauth.mockLogin('');
+      res.setHeader('Set-Cookie', oauth.cookieHeader(session.sid));
+      util.sendJson(res, 200, { ok: true, user: session.profile, mock: true, demo: true });
       return;
     }
 
@@ -1009,6 +1088,38 @@ async function route(req, res) {
       if (session) oauth.destroySession(session.sid);
       res.setHeader('Set-Cookie', oauth.clearCookieHeader());
       util.sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/oauth/last-error') {
+      util.sendJson(res, 200, { error: lastOAuthError });
+      return;
+    }
+
+    /* 诊断：登录后逐个试资料与三个列表，把失败原因原样带出来 */
+    if (req.method === 'GET' && pathname === '/api/me/health') {
+      const session = oauth.sessionFromRequest(req);
+      if (!session) {
+        util.sendJson(res, 401, { loggedIn: false, error: '未登录（没有会话）' });
+        return;
+      }
+      const result = {
+        loggedIn: true,
+        demo: !!session.demo,
+        provider: oauth.isMock() ? 'mock' : 'http',
+        tokenKind: session.token === 'mock-token' ? 'mock' : 'oauth',
+        profile: session.profile || null,
+        lists: {}
+      };
+      for (const kind of ['following', 'creations', 'favorites']) {
+        try {
+          const data = await oauth.fetchList(kind, session.token, 0, 2);
+          result.lists[kind] = { ok: true, count: (data.items || []).length, mock: !!data.mock };
+        } catch (err) {
+          result.lists[kind] = { ok: false, error: clampText(err && err.message, 200) };
+        }
+      }
+      util.sendJson(res, 200, result);
       return;
     }
 

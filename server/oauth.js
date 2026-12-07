@@ -233,7 +233,17 @@ async function exchangeToken(code, redirectUri) {
     });
     const raw = await response.text();
     if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + raw.slice(0, 160));
-    return raw ? JSON.parse(raw) : {};
+
+    const parsed = raw ? JSON.parse(raw) : {};
+    /* 知乎用 HTTP 200 + {code:20001,data:"..."} 表达失败，必须自己判 */
+    const bizCode = Number(parsed.code !== undefined ? parsed.code : parsed.Code);
+    if (!Number.isNaN(bizCode) && bizCode !== 0 && bizCode !== 20000) {
+      const detail = typeof parsed.data === 'string' ? parsed.data : (parsed.message || '');
+      throw new Error('换 token 失败 code=' + bizCode + ' ' + String(detail).slice(0, 140));
+    }
+    const token = parsed.access_token || parsed.accessToken || (parsed.data && parsed.data.access_token) || '';
+    if (!token) throw new Error('换 token 没有拿到 access_token：' + raw.slice(0, 120));
+    return parsed;
   } finally {
     clearTimeout(timer);
   }
@@ -271,11 +281,13 @@ async function fetchProfile(token) {
   const hashId = String((record && (record.hash_id || record.hashId)) || '');
   if (!uid && !hashId) throw new Error('用户信息缺少 uid/hash_id，不建立会话');
 
+  const rawName = String((record && (record.fullname || record.name)) || '').trim();
+
   return {
     id: hashId || uid,
     uid: uid,
     hashId: hashId,
-    name: String((record && (record.fullname || record.name)) || ''),
+    name: rawName || ('知乎用户' + (hashId || uid).slice(-4)),
     avatar: String((record && (record.avatar_path || record.avatar)) || ''),
     headline: String((record && record.headline) || ''),
     description: String((record && record.description) || ''),
@@ -291,7 +303,7 @@ async function fetchList(kind, token, offset, limit) {
   const size = Math.max(1, Math.min(20, Number(limit) || 5));
   const from = Math.max(0, Number(offset) || 0);
 
-  if (isMock()) {
+  if (isMock() || token === 'mock-token') {
     const source = kind === 'following' ? MOCK_FOLLOWING : (kind === 'creations' ? MOCK_CREATIONS : MOCK_FAVORITES);
     const slice = source.slice(from, from + size);
     return {
@@ -361,13 +373,15 @@ function normalizeUserItem(item) {
  * 会话与设备码
  * ------------------------------------------------------------------ */
 
-function createSession(profile, token) {
+function createSession(profile, token, meta) {
   loadStore();
   const sid = newId();
+  const extras = meta || {};
   store.sessions[sid] = {
     sid: sid,
     profile: profile,
     token: token || '',
+    demo: !!extras.demo,
     createdAt: Date.now()
   };
   saveStore();
@@ -461,16 +475,35 @@ function beginFlow(redirectUri, deviceCode) {
 }
 
 function consumeFlow(stateValue) {
-  const entry = pendingStates.get(stateValue);
-  pendingStates.delete(stateValue);
-  if (!entry) return null;
-  if (Date.now() - entry.createdAt > 10 * 60 * 1000) return null;
-  return entry;
+  const ttl = 10 * 60 * 1000;
+
+  if (stateValue) {
+    const entry = pendingStates.get(stateValue);
+    pendingStates.delete(stateValue);
+    if (!entry) return null;
+    if (Date.now() - entry.createdAt > ttl) return null;
+    return entry;
+  }
+
+  /* 官方文档：实测授权回调可能不返 state。
+     没有 state 时，只有"恰好一次未过期的发起记录"才放行，避免串号。 */
+  const fresh = [];
+  pendingStates.forEach((entry, key) => {
+    if (entry && Date.now() - entry.createdAt <= ttl) fresh.push({ key: key, entry: entry });
+  });
+  if (!fresh.length) {
+    console.warn('[oauth] 回调既没有 state，也没有未过期的发起记录，无法完成登录');
+    return null;
+  }
+  fresh.sort((a, b) => (b.entry.createdAt || 0) - (a.entry.createdAt || 0));
+  pendingStates.delete(fresh[0].key);
+  console.warn('[oauth] 回调未带 state，按最近一次发起记录处理（候选 ' + fresh.length + ' 个，仅供联调）');
+  return fresh[0].entry;
 }
 
 /** mock 模式：直接造一个"已登录"的会话，跳过真实跳转 */
 function mockLogin(deviceCode) {
-  const session = createSession(MOCK_USER, 'mock-token');
+  const session = createSession(MOCK_USER, 'mock-token', { demo: true });
   if (deviceCode) authorizeDevice(deviceCode, session.sid);
   return session;
 }

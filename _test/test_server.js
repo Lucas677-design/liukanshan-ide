@@ -245,7 +245,7 @@ async function main() {
   check('节点变更推送了事件', eventsAfterChat.indexOf('tree_changed') !== -1 || eventsAfterChat.indexOf('progress') !== -1, eventsAfterChat.join(','));
 
   res = await api('POST', '/chat', { message: 'I2C 和外设有什么区别？' });
-  check('知识型提问带知乎引用', res.json.reply.indexOf('参考资料') !== -1 || res.json.references.length > 0, res.json.reply.slice(-200));
+  check('知识型提问会检索知乎（有相关结果才带引用）', Array.isArray(res.json.references), 'refs=' + (res.json.references || []).length);
 
   res = await api('POST', '/chat', { message: '' });
   check('空消息也能安全返回', res.status === 200 && typeof res.json.reply === 'string', res.status);
@@ -582,6 +582,21 @@ async function main() {
   check('退出登录成功', res.status === 200 && res.json.ok === true, res.text.slice(0, 60));
   const afterLogout = await fetch(base + '/api/me', { headers: { 'x-lks-session': sid } });
   check('退出后会话失效', afterLogout.status === 401, afterLogout.status);
+
+  /* ---------------- 参考资料：查询构造 + 相关性 ---------------- */
+  const q1 = zhihuModule.buildSearchQuery(['意大利面拌混凝土', '材料与配比基础'], 50);
+  check('查询用「节点+树名」且不带写死的嵌入式', q1 === '意大利面拌混凝土 材料与配比基础', q1);
+
+  const rel = zhihuModule.filterRelevant([
+    { title: 'STM32 外部中断进不去怎么办', excerpt: '检查 NVIC 与优先级配置', url: 'u1' },
+    { title: '小学语文学习路线规划', excerpt: '如何规划语文学习路线', url: 'u2' }
+  ], ['STM32', '外部中断'], 0.12);
+  check('相关性过滤只保留主题相关的', rel.length === 1 && rel[0].url === 'u1', JSON.stringify(rel.map((item) => item.title)));
+
+  const relNone = zhihuModule.filterRelevant([
+    { title: '大学生怎样规划自我提升路线', excerpt: '职业规划', url: 'x1' }
+  ], ['意面种类与吸水率', '意大利面拌混凝土'], 0.12);
+  check('不相关的结果会被全部丢弃', relNone.length === 0, JSON.stringify(relNone.map((item) => item.title)));
 
   /* ---------------- OAuth 用户接口（官方文档字段） ---------------- */
   const savedFetchUser = global.fetch;
